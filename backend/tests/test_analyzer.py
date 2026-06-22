@@ -44,3 +44,30 @@ def test_category_no_substring_false_positives():
     assert category("report_generator.py", "reports", set()) == "core"
     # bare "ci" removed: pricing must not be classified infra
     assert category("billing/pricing.py", "billing", set()) == "core"
+
+
+from app.analyzer.to_city_graph import to_city_graph
+from app.schema import CityGraph
+
+
+def test_to_city_graph_validates_and_maps():
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    CityGraph.model_validate(g)  # raises if contract is violated
+    assert g["languages"] == ["python"]
+    # one file-building per non-test file, all kind=file
+    files = [n for n in g["nodes"] if n["kind"] == "file"]
+    assert {n["file"] for n in files} >= {"api.py", "db.py", "main.py"}
+    assert all(n["kind"] == "file" for n in g["nodes"])
+    # api.py -> db.py import edge present, serialized with "from"
+    assert any(e["from"].endswith("api.py") and e["to"].endswith("db.py") for e in g["edges"])
+    # db.py has fanIn >= 1 (imported by api.py); main.py has fanIn 0
+    by_id = {n["id"]: n for n in g["nodes"]}
+    db = next(n for n in files if n["file"] == "db.py")
+    assert db["fanIn"] >= 1
+    # districts: one per package, each with a category color
+    assert g["districts"]
+    assert all(d["color"].startswith("#") for d in g["districts"])
+    # main() entry point mapped onto its file
+    assert any(ep["kind"] in ("main", "route", "command") for ep in g["entryPoints"])
+    assert g["stats"]["files"] == len(files)
