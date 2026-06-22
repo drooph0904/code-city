@@ -20,6 +20,16 @@ describe("useCity", () => {
     expect(s.loading).toBe(false);
   });
 
+  it("load() stores error on failure", async () => {
+    const { analyzeRepo } = await import("../api/client");
+    vi.mocked(analyzeRepo).mockRejectedValueOnce(new Error("network down"));
+    await useCity.getState().load("bad/repo");
+    const s = useCity.getState();
+    expect(s.error).toBe("network down");
+    expect(s.loading).toBe(false);
+    expect(s.graph).toBeNull();
+  });
+
   it("select() sets selectedId", () => {
     useCity.getState().select("api/server.py");
     expect(useCity.getState().selectedId).toBe("api/server.py");

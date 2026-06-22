@@ -22,7 +22,7 @@ export const useCity = create<CityState>((set) => ({
       const graph = await analyzeRepo(repo);
       set({ graph, loading: false });
     } catch (e) {
-      set({ error: (e as Error).message, loading: false });
+      set({ error: e instanceof Error ? e.message : String(e), loading: false });
     }
   },
   select: (id) => set({ selectedId: id }),
