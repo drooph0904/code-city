@@ -5,6 +5,16 @@ export const CATEGORY_COLOR: Record<Category, string> = {
   frontend: "#35D0E8", data: "#3FD08A", core: "#8B93AD",
 };
 
+const ACRONYMS = new Set(["rag", "api", "ui", "db", "llm", "io", "cli", "sdk"]);
+
+export function prettyName(key: string): string {
+  const segment = key.split("/").filter(Boolean).pop() ?? key;
+  const words = segment.split(/[_\-\s]+/).filter(Boolean);
+  return words
+    .map((w) => (ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()))
+    .join(" ");
+}
+
 export interface CityLayout {
   buildings: Map<string, { x: number; z: number }>;
   districts: Array<{ id: string; name: string; category: Category; color: string; cx: number; cz: number; radius: number }>;
@@ -55,7 +65,7 @@ export function layoutCity(graph: CityGraph): CityLayout {
     members.forEach((m) => { counts[m.category] = (counts[m.category] || 0) + 1; });
     const cat = Object.keys(counts).reduce((a, b) => (counts[b] > counts[a] ? b : a)) as typeof members[0]["category"];
     districts.push({
-      id: did, name: did, category: cat, color: CATEGORY_COLOR[cat] ?? "#8B93AD",
+      id: did, name: prettyName(did), category: cat, color: CATEGORY_COLOR[cat] ?? "#8B93AD",
       cx, cz, radius: Math.max(plotW, plotD) / 2 + 1,
     });
   });

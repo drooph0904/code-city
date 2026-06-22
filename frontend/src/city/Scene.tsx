@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { Canvas } from "@react-three/fiber";
+import { OrbitControls } from "@react-three/drei";
 import { EffectComposer, Bloom, Vignette } from "@react-three/postprocessing";
 import * as THREE from "three";
 import { useCity } from "../store/useCity";
@@ -11,7 +12,7 @@ export default function Scene() {
   const graph = useCity((s) => s.graph);
   const layout = useMemo(() => (graph ? layoutCity(graph) : null), [graph]);
 
-  // Compute camera distance from layout bounds so all districts fit in view.
+  // Camera distance computed so all districts fit in view.
   const camDist = useMemo(() => {
     if (!layout || layout.districts.length === 0) return 30;
     let maxExtent = 0;
@@ -21,19 +22,22 @@ export default function Scene() {
     return Math.max(30, maxExtent * 1.6);
   }, [layout]);
 
-  // Ground plane diameter covers the full layout extent with a small margin.
   const groundSize = useMemo(() => camDist * 1.5, [camDist]);
 
   const files = (graph?.nodes ?? []).filter((n) => n.kind === "file");
 
+  // Isometric-style camera: low fov + equal x/z at elevated angle
+  const camPos: [number, number, number] = [camDist * 0.85, camDist * 0.95, camDist * 0.85];
+
   return (
     <Canvas
       shadows
-      camera={{ position: [camDist * 0.6, camDist * 0.55, camDist * 0.8], fov: 50 }}
-      gl={{ toneMapping: THREE.ACESFilmicToneMapping, antialias: true }}
+      camera={{ position: camPos, fov: 30 }}
+      gl={{ toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.1, antialias: true }}
       style={{ background: "#0E1228" }}
     >
-      <fog attach="fog" args={["#0E1228", camDist * 0.6, camDist * 2.5]} />
+      {/* Atmospheric fog: closer near, farther far for depth */}
+      <fog attach="fog" args={["#0E1228", camDist * 0.7, camDist * 2.2]} />
       <hemisphereLight args={["#26326A", "#0E1228", 0.6]} />
       <ambientLight intensity={0.25} />
       <directionalLight
@@ -47,6 +51,15 @@ export default function Scene() {
         shadow-camera-right={camDist}
         shadow-camera-top={camDist}
         shadow-camera-bottom={-camDist}
+      />
+
+      {/* Orbit controls constrained to elevated iso-friendly angles */}
+      <OrbitControls
+        target={[0, 0, 0]}
+        maxPolarAngle={1.15}
+        minDistance={camDist * 0.3}
+        maxDistance={camDist * 2.5}
+        enablePan
       />
 
       {/* Ground plane — dark city floor that receives shadows */}
@@ -68,8 +81,9 @@ export default function Scene() {
         return <Building key={n.id} node={n} x={x} z={z} />;
       })}
 
+      {/* Bloom tuned for warm window glow — lower threshold catches emissive windows */}
       <EffectComposer>
-        <Bloom intensity={0.7} luminanceThreshold={0.2} luminanceSmoothing={0.9} mipmapBlur />
+        <Bloom intensity={0.9} luminanceThreshold={0.15} luminanceSmoothing={0.9} mipmapBlur />
         <Vignette eskil={false} offset={0.2} darkness={0.9} />
       </EffectComposer>
     </Canvas>
