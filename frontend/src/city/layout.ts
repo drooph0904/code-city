@@ -26,6 +26,15 @@ export function layoutCity(graph: CityGraph): CityLayout {
   const buildings = new Map<string, { x: number; z: number }>();
   const districts: CityLayout["districts"] = [];
 
+  const maxPlot = Math.max(
+    ...ids.map((did) => {
+      const m = groups.get(did)!;
+      const c = Math.max(1, Math.ceil(Math.sqrt(m.length)));
+      const r = Math.ceil(m.length / c);
+      return Math.max(c, r) * CELL;
+    }),
+  );
+
   ids.forEach((did, di) => {
     const members = groups.get(did)!;
     const bcols = Math.max(1, Math.ceil(Math.sqrt(members.length)));
@@ -33,7 +42,6 @@ export function layoutCity(graph: CityGraph): CityLayout {
     const plotW = bcols * CELL, plotD = brows * CELL;
     // district plot center on a grid of districts
     const dcol = di % dcols, drow = Math.floor(di / dcols);
-    const maxPlot = 8 * CELL; // generous stride so plots never collide
     const cx = (dcol - (dcols - 1) / 2) * (maxPlot + DISTRICT_GAP);
     const cz = (drow - (Math.ceil(ids.length / dcols) - 1) / 2) * (maxPlot + DISTRICT_GAP);
     members.forEach((n, bi) => {
@@ -43,7 +51,9 @@ export function layoutCity(graph: CityGraph): CityLayout {
         z: cz + (br - (brows - 1) / 2) * CELL,
       });
     });
-    const cat = members[0].category;
+    const counts: Record<string, number> = {};
+    members.forEach((m) => { counts[m.category] = (counts[m.category] || 0) + 1; });
+    const cat = Object.keys(counts).reduce((a, b) => (counts[b] > counts[a] ? b : a)) as typeof members[0]["category"];
     districts.push({
       id: did, name: did, category: cat, color: CATEGORY_COLOR[cat] ?? "#8B93AD",
       cx, cz, radius: Math.max(plotW, plotD) / 2 + 1,

@@ -36,4 +36,21 @@ describe("layoutCity", () => {
       for (let j = i + 1; j < pts.length; j++)
         expect(Math.hypot(pts[i].x - pts[j].x, pts[i].z - pts[j].z)).toBeGreaterThan(0.5);
   });
+
+  it("large districts do not overlap their neighbors", () => {
+    const nodes: Array<[string, string]> = [];
+    for (let i = 0; i < 70; i++) nodes.push([`big${i}`, "big"]);
+    nodes.push(["s1", "small"], ["s2", "small"]);
+    const L = layoutCity(g(nodes));
+    const big = L.districts.find((d) => d.id === "big")!;
+    const small = L.districts.find((d) => d.id === "small")!;
+    const dist = Math.hypot(big.cx - small.cx, big.cz - small.cz);
+    expect(dist).toBeGreaterThan(big.radius + small.radius); // bounding circles don't intersect
+  });
+
+  it("is deterministic across independently-built inputs", () => {
+    const a = layoutCity(g([["a", "d1"], ["b", "d2"]]));
+    const b = layoutCity(g([["a", "d1"], ["b", "d2"]]));
+    expect(JSON.stringify([...a.buildings])).toBe(JSON.stringify([...b.buildings]));
+  });
 });
