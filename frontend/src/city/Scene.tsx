@@ -33,16 +33,17 @@ export default function Scene() {
     <Canvas
       shadows
       camera={{ position: camPos, fov: 30 }}
-      gl={{ toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.1, antialias: true }}
+      gl={{ toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05, antialias: true }}
       style={{ background: "#0E1228" }}
     >
-      {/* Atmospheric fog: closer near, farther far for depth */}
-      <fog attach="fog" args={["#0E1228", camDist * 0.7, camDist * 2.2]} />
-      <hemisphereLight args={["#26326A", "#0E1228", 0.6]} />
-      <ambientLight intensity={0.25} />
+      {/* Fog pushed back so city is dark-but-clear */}
+      <fog attach="fog" args={["#0E1228", camDist * 1.0, camDist * 3.0]} />
+
+      {/* Low ambient so directional light drives strong 3-face contrast */}
+      <ambientLight intensity={0.15} />
       <directionalLight
         position={[camDist * 0.5, camDist, camDist * 0.5]}
-        intensity={1.4}
+        intensity={1.6}
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-camera-near={0.5}
@@ -68,7 +69,7 @@ export default function Scene() {
         <meshStandardMaterial color="#0B0E1A" roughness={0.95} metalness={0.05} />
       </mesh>
 
-      {/* District glowing footprint discs + labels */}
+      {/* District faint footprint discs + labels */}
       {layout?.districts.map((d) => (
         <DistrictZone key={d.id} d={d} />
       ))}
@@ -81,10 +82,10 @@ export default function Scene() {
         return <Building key={n.id} node={n} x={x} z={z} />;
       })}
 
-      {/* Bloom tuned for warm window glow — lower threshold catches emissive windows */}
+      {/* Minimal bloom — only brightest highlights (selection glow) bloom */}
       <EffectComposer>
-        <Bloom intensity={0.9} luminanceThreshold={0.15} luminanceSmoothing={0.9} mipmapBlur />
-        <Vignette eskil={false} offset={0.2} darkness={0.9} />
+        <Bloom intensity={0.25} luminanceThreshold={0.6} luminanceSmoothing={0.4} mipmapBlur />
+        <Vignette eskil={false} offset={0.2} darkness={0.7} />
       </EffectComposer>
     </Canvas>
   );

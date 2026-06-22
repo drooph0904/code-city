@@ -8,7 +8,9 @@ export const CATEGORY_COLOR: Record<Category, string> = {
 const ACRONYMS = new Set(["rag", "api", "ui", "db", "llm", "io", "cli", "sdk"]);
 
 export function prettyName(key: string): string {
-  const segment = key.split("/").filter(Boolean).pop() ?? key;
+  // Strip enclosing parens for display (e.g. "(root)" → "Root")
+  const stripped = key.replace(/^\((.+)\)$/, "$1");
+  const segment = stripped.split("/").filter(Boolean).pop() ?? stripped;
   const words = segment.split(/[_\-\s]+/).filter(Boolean);
   return words
     .map((w) => (ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()))
@@ -22,6 +24,24 @@ export interface CityLayout {
 
 const CELL = 1.8;        // building cell size
 const DISTRICT_GAP = 4;  // gap between district plots
+
+// Deterministic hash of a string → float in [0, 1)
+function hashStr(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = (Math.imul(h, 0x01000193) | 0) >>> 0;
+  }
+  return (h >>> 0) / 0x100000000;
+}
+
+// Second independent hash (use seed suffix)
+function hashStr2(s: string): number {
+  return hashStr(s + "\x01");
+}
+
+// Max jitter per axis as a fraction of CELL — stays within cell
+const JITTER = 0.28;
 
 export function layoutCity(graph: CityGraph): CityLayout {
   const files = (graph.nodes ?? []).filter((n) => n.kind === "file");
@@ -54,13 +74,19 @@ export function layoutCity(graph: CityGraph): CityLayout {
     const dcol = di % dcols, drow = Math.floor(di / dcols);
     const cx = (dcol - (dcols - 1) / 2) * (maxPlot + DISTRICT_GAP);
     const cz = (drow - (Math.ceil(ids.length / dcols) - 1) / 2) * (maxPlot + DISTRICT_GAP);
+
     members.forEach((n, bi) => {
       const bc = bi % bcols, br = Math.floor(bi / bcols);
-      buildings.set(n.id, {
-        x: cx + (bc - (bcols - 1) / 2) * CELL,
-        z: cz + (br - (brows - 1) / 2) * CELL,
-      });
+      // Grid cell center (same as before)
+      const cellCx = cx + (bc - (bcols - 1) / 2) * CELL;
+      const cellCz = cz + (br - (brows - 1) / 2) * CELL;
+      // Deterministic per-building jitter within the cell
+      // Jitter range: ±(JITTER * CELL) — guaranteed to stay within the cell
+      const jx = (hashStr(n.id) * 2 - 1) * JITTER * CELL;
+      const jz = (hashStr2(n.id) * 2 - 1) * JITTER * CELL;
+      buildings.set(n.id, { x: cellCx + jx, z: cellCz + jz });
     });
+
     const counts: Record<string, number> = {};
     members.forEach((m) => { counts[m.category] = (counts[m.category] || 0) + 1; });
     const cat = Object.keys(counts).reduce((a, b) => (counts[b] > counts[a] ? b : a)) as typeof members[0]["category"];
