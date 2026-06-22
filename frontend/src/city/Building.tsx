@@ -13,6 +13,8 @@ export function Building({ node, x, z = 0 }: { node: CityNode; x: number; z?: nu
   return (
     <mesh
       position={[x, height / 2, z]}
+      castShadow
+      receiveShadow
       onClick={(e) => { e.stopPropagation(); select(node.id); }}
     >
       <boxGeometry args={[1, height, 1]} />
