@@ -1,19 +1,22 @@
-import { Text } from "@react-three/drei";
+import { Text, Billboard } from "@react-three/drei";
 
 export function DistrictZone({ d }: { d: { name: string; category: string; color: string; cx: number; cz: number; radius: number } }) {
+  // Estimate tallest building height ≈ radius * 0.8 heuristic; label floats just above.
+  const labelY = d.radius * 0.8 + 1.2;
   return (
     <group position={[d.cx, 0, d.cz]}>
-      <Text
-        position={[0, 1.6, -d.radius - 0.6]}
-        rotation={[-Math.PI / 4, 0, 0]}
-        fontSize={1.4}
-        color={d.color}
-        anchorX="center"
-        anchorY="middle"
-        letterSpacing={0.1}
-      >
-        {d.name.toUpperCase()}
-      </Text>
+      <Billboard follow>
+        <Text
+          position={[0, labelY, 0]}
+          fontSize={0.8}
+          color={d.color}
+          anchorX="center"
+          anchorY="middle"
+          letterSpacing={0.08}
+        >
+          {d.name.toUpperCase()}
+        </Text>
+      </Billboard>
     </group>
   );
 }

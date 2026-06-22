@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Canvas } from "@react-three/fiber";
-import { OrbitControls } from "@react-three/drei";
+import { OrbitControls, ContactShadows } from "@react-three/drei";
 import { EffectComposer, Bloom, Vignette } from "@react-three/postprocessing";
 import * as THREE from "three";
 import { useCity } from "../store/useCity";
@@ -12,26 +12,23 @@ export default function Scene() {
   const graph = useCity((s) => s.graph);
   const layout = useMemo(() => (graph ? layoutCity(graph) : null), [graph]);
 
-  // Camera distance computed so all districts fit in view.
+  // Camera distance tightened so city fills frame with modest margin.
   const camDist = useMemo(() => {
-    if (!layout || layout.districts.length === 0) return 30;
+    if (!layout || layout.districts.length === 0) return 24;
     let maxExtent = 0;
     for (const d of layout.districts) {
       maxExtent = Math.max(maxExtent, Math.abs(d.cx) + d.radius, Math.abs(d.cz) + d.radius);
     }
-    return Math.max(30, maxExtent * 1.6);
+    return Math.max(24, maxExtent * 1.4);
   }, [layout]);
-
-  const groundSize = useMemo(() => camDist * 1.5, [camDist]);
 
   const files = (graph?.nodes ?? []).filter((n) => n.kind === "file");
 
-  // Isometric-style camera: low fov + equal x/z at elevated angle
-  const camPos: [number, number, number] = [camDist * 0.85, camDist * 0.95, camDist * 0.85];
+  // Elevated isometric: y pushed higher, equal x/z
+  const camPos: [number, number, number] = [camDist * 0.7, camDist * 1.15, camDist * 0.7];
 
   return (
     <Canvas
-      shadows
       camera={{ position: camPos, fov: 30 }}
       gl={{ toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05, antialias: true, alpha: true }}
     >
@@ -43,30 +40,27 @@ export default function Scene() {
       <directionalLight
         position={[camDist * 0.5, camDist, camDist * 0.5]}
         intensity={1.6}
-        castShadow
-        shadow-mapSize={[2048, 2048]}
-        shadow-camera-near={0.5}
-        shadow-camera-far={camDist * 4}
-        shadow-camera-left={-camDist}
-        shadow-camera-right={camDist}
-        shadow-camera-top={camDist}
-        shadow-camera-bottom={-camDist}
       />
 
       {/* Orbit controls constrained to elevated iso-friendly angles */}
       <OrbitControls
         target={[0, 0, 0]}
-        maxPolarAngle={1.15}
+        maxPolarAngle={1.1}
         minDistance={camDist * 0.3}
         maxDistance={camDist * 2.5}
         enablePan
       />
 
-      {/* Ground plane — dark city floor that receives shadows */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-        <planeGeometry args={[groundSize, groundSize]} />
-        <meshStandardMaterial color="#0B0E1A" roughness={0.95} metalness={0.05} />
-      </mesh>
+      {/* Subtle contact shadows ground the buildings without hiding the blue gradient */}
+      <ContactShadows
+        position={[0, 0, 0]}
+        opacity={0.35}
+        blur={2.5}
+        far={20}
+        width={camDist * 1.4}
+        height={camDist * 1.4}
+        color="#000010"
+      />
 
       {/* District faint footprint discs + labels */}
       {layout?.districts.map((d) => (
