@@ -37,7 +37,7 @@ class District(BaseModel):
     id: str
     name: str
     category: Category
-    members: list[str] = []
+    members: list[str] = Field(default_factory=list)
     color: str
 
 
