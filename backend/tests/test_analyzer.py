@@ -37,3 +37,10 @@ def test_normalize_safe():
     assert normalize(5, 10) == 0.5
     assert normalize(5, 0) == 0.0
     assert CATEGORY_COLOR["ai"] == "#B388FF"
+
+
+def test_category_no_substring_false_positives():
+    # "generat" removed: a generic generator is not AI
+    assert category("report_generator.py", "reports", set()) == "core"
+    # bare "ci" removed: pricing must not be classified infra
+    assert category("billing/pricing.py", "billing", set()) == "core"

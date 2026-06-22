@@ -8,11 +8,11 @@ _AI_LIBS = {"openai", "anthropic", "langchain", "llama_index", "transformers",
 _API_LIBS = {"fastapi", "flask", "starlette", "django", "aiohttp", "sanic"}
 _DATA_LIBS = {"sqlalchemy", "psycopg2", "psycopg", "pymongo", "redis", "asyncpg", "sqlite3", "pandas", "numpy"}
 
-_AI_WORDS = ("rag", "embed", "llm", "retriev", "rerank", "generat", "vector", "prompt", "agent")
+_AI_WORDS = ("rag", "embed", "llm", "retriev", "rerank", "vector", "prompt", "agent")
 _API_WORDS = ("api", "router", "route", "endpoint", "handler", "controller")
 _FRONTEND_WORDS = ("frontend", "/ui", "ui/", "component", "view", "template", "render", ".tsx", ".jsx")
 _DATA_WORDS = ("db", "model", "schema", "repository", "migration", "store", "dao", "orm")
-_INFRA_WORDS = ("docker", "terraform", "k8s", "kube", "deploy", "ci", "infra", "config", "settings", "cli")
+_INFRA_WORDS = ("docker", "terraform", "k8s", "kube", "deploy", "cicd", "workflow", "infra", "config", "settings", "cli")
 
 
 def _has(words, hay):
