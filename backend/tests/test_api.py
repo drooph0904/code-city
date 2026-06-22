@@ -17,4 +17,5 @@ def test_analyze_returns_valid_citygraph():
     assert body["repo"] == "demo/sample"
     assert len(body["nodes"]) == 3
     assert body["edges"][0]["from"] == "api/server.py"   # alias survives serialization
+    assert "src" not in body["edges"][0]
     assert body["stats"]["files"] == 3
