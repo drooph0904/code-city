@@ -33,8 +33,7 @@ export default function Scene() {
     <Canvas
       shadows
       camera={{ position: camPos, fov: 30 }}
-      gl={{ toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05, antialias: true }}
-      style={{ background: "#0E1228" }}
+      gl={{ toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05, antialias: true, alpha: true }}
     >
       {/* Fog pushed back so city is dark-but-clear */}
       <fog attach="fog" args={["#0E1228", camDist * 1.0, camDist * 3.0]} />

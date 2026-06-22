@@ -11,7 +11,7 @@ export default function App() {
   const stats = useCity((s) => s.graph?.stats);
   useEffect(() => { load(DEFAULT_REPO); }, [load]);
   return (
-    <div style={{ position: "fixed", inset: 0 }}>
+    <div style={{ position: "fixed", inset: 0, background: "radial-gradient(120% 90% at 50% 8%, #2A3878 0%, #1A2150 30%, #141A38 58%, #0E1228 100%)" }}>
       <Scene />
       <RepoBar defaultRepo={DEFAULT_REPO} />
       {stats && (

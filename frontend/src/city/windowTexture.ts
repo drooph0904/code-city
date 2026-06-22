@@ -2,47 +2,46 @@ import * as THREE from "three";
 
 let _cached: THREE.CanvasTexture | null = null;
 
-// 32×64 canvas: near-black bg, warm window grid (~65% lit).
-// Deterministic pattern — no random, same output every call.
+// 16×24 low-res canvas: sparse window grid (~50% lit), NearestFilter for crisp pixels.
 export function getWindowTexture(): THREE.CanvasTexture {
   if (_cached) return _cached;
 
-  const W = 32, H = 64;
+  const W = 16, H = 24;
   const canvas = document.createElement("canvas");
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext("2d")!;
 
-  // Background: near-black building facade
-  ctx.fillStyle = "#0a0c14";
+  // Transparent/dark facade base
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#08091200";
   ctx.fillRect(0, 0, W, H);
 
-  // Window grid: 4 cols × 8 rows of 5×5 px windows, 2px gap
-  const cols = 4, rows = 8;
-  const winW = 5, winH = 5;
-  const gapX = (W - cols * winW) / (cols + 1);
-  const gapY = (H - rows * winH) / (rows + 1);
+  // 2 cols × 4 rows of 3×3 px windows, 2px gap — deterministic ~50% lit
+  const cols = 2, rows = 4;
+  const winW = 3, winH = 3;
+  const gapX = (W - cols * winW) / (cols + 1);  // = (16-6)/3 = ~3.3
+  const gapY = (H - rows * winH) / (rows + 1);  // = (24-12)/5 = 2.4
 
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      // Deterministic lit/dark: treat (r*cols+c) index as seed
       const idx = r * cols + c;
-      // 65% lit pattern — use a simple hash based on position
-      const lit = ((idx * 7 + r * 3 + c * 5) % 100) < 65;
-      if (lit) {
-        ctx.fillStyle = "#FFE6AE";
-      } else {
-        ctx.fillStyle = "#1a1e2e";
-      }
-      const x = gapX + c * (winW + gapX);
-      const y = gapY + r * (winH + gapY);
-      ctx.fillRect(Math.round(x), Math.round(y), winW, winH);
+      // ~50% lit: alternating with a twist to avoid uniform checkerboard
+      const lit = ((idx * 5 + r * 3 + c * 7) % 10) < 5;
+      ctx.fillStyle = lit ? "#FFE6AE" : "#0d0f1a";
+      const px = Math.round(gapX + c * (winW + gapX));
+      const py = Math.round(gapY + r * (winH + gapY));
+      ctx.fillRect(px, py, winW, winH);
     }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
   _cached = tex;
   return tex;
 }

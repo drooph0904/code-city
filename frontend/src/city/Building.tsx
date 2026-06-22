@@ -1,20 +1,12 @@
-import { Edges } from "@react-three/drei";
+import { useMemo } from "react";
 import type { CityNode } from "../types/cityGraph";
 import { useCity } from "../store/useCity";
+import { getWindowTexture } from "./windowTexture";
 
 const CATEGORY_COLOR: Record<string, string> = {
   ai: "#B388FF", infra: "#4D8DF0", api: "#F2A93B",
   frontend: "#35D0E8", data: "#3FD08A", core: "#8B93AD",
 };
-
-// Lighten a hex color by mixing with white for edge highlights
-function lightenHex(hex: string, amount = 0.35): string {
-  const n = parseInt(hex.replace("#", ""), 16);
-  const r = Math.min(255, ((n >> 16) & 0xff) + Math.round((255 - ((n >> 16) & 0xff)) * amount));
-  const g = Math.min(255, ((n >> 8) & 0xff) + Math.round((255 - ((n >> 8) & 0xff)) * amount));
-  const b = Math.min(255, (n & 0xff) + Math.round((255 - (n & 0xff)) * amount));
-  return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
-}
 
 const FOOTPRINT = 0.8;
 
@@ -24,7 +16,17 @@ export function Building({ node, x, z = 0 }: { node: CityNode; x: number; z?: nu
   const height = Math.max(0.4, node.loc * 0.02);
 
   const bodyColor = CATEGORY_COLOR[node.category] ?? "#8B93AD";
-  const edgeColor = lightenHex(bodyColor, 0.35);
+
+  const winTex = useMemo(() => {
+    // Clone the shared base texture so each building owns its own `repeat`
+    // (a single shared texture would let the last-updated building's tiling
+    // win for everyone). The clone shares the source canvas image cheaply.
+    const t = getWindowTexture().clone();
+    t.needsUpdate = true;
+    // Repeat texture so each ~2 units of height = one tile
+    t.repeat.set(1, Math.max(1, Math.round(height / 2)));
+    return t;
+  }, [height]);
 
   return (
     <mesh
@@ -36,12 +38,12 @@ export function Building({ node, x, z = 0 }: { node: CityNode; x: number; z?: nu
       <boxGeometry args={[FOOTPRINT, height, FOOTPRINT]} />
       <meshStandardMaterial
         color={bodyColor}
-        emissive={selected ? "#9DB2FF" : bodyColor}
-        emissiveIntensity={selected ? 1.2 : 0.0}
+        emissive={selected ? "#9DB2FF" : "#FFE6AE"}
+        emissiveIntensity={selected ? 1.2 : 0.4}
+        emissiveMap={selected ? undefined : winTex}
         roughness={0.7}
         metalness={0.05}
       />
-      <Edges threshold={15} color={edgeColor} />
     </mesh>
   );
 }
