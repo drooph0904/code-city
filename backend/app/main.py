@@ -1,9 +1,13 @@
+from datetime import datetime, timezone
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .sample import SAMPLE_CITY
+from .analyzer.python_ast import analyze
+from .analyzer.resolve import resolve_repo
+from .analyzer.to_city_graph import to_city_graph
 
 app = FastAPI(title="Code City")
 app.add_middleware(
@@ -21,6 +25,11 @@ def health():
 
 
 @app.post("/api/analyze")
-def analyze(_: AnalyzeRequest):
-    # M0: ignore the repo, return the fixed sample. M1 replaces this with the analyzer.
-    return JSONResponse(SAMPLE_CITY.model_dump(by_alias=True))
+def analyze_endpoint(req: AnalyzeRequest):
+    try:
+        path, label = resolve_repo(req.repo)
+        raw = analyze(path)
+        graph = to_city_graph(raw, label, datetime.now(timezone.utc).isoformat())
+        return JSONResponse(graph)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
