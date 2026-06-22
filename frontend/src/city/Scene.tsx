@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { useCity } from "../store/useCity";
 import { Building } from "./Building";
 import { DistrictZone } from "./DistrictZone";
+import { Roads } from "./Roads";
 import { layoutCity } from "./layout";
 
 export default function Scene() {
@@ -61,6 +62,11 @@ export default function Scene() {
         height={camDist * 1.4}
         color="#000010"
       />
+
+      {/* Road network (import edges) — rendered behind buildings */}
+      {layout && graph && (
+        <Roads graph={graph} positions={layout.buildings} />
+      )}
 
       {/* District faint footprint discs + labels */}
       {layout?.districts.map((d) => (
