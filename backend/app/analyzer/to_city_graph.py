@@ -5,13 +5,14 @@ from app.schema import CityGraph
 from .classify import CATEGORY_COLOR, category, health_score, normalize
 
 
-def _entry_kind(raw_kind: str) -> str:
-    # analyzer actual kinds: "route/command", "main()", "__main__", "uncalled"
+def _entry_kind(raw_kind: str):
     if raw_kind and "route" in raw_kind:
         return "route"
     if raw_kind and "command" in raw_kind:
         return "command"
-    return "main"
+    if raw_kind in ("main()", "__main__"):
+        return "main"
+    return None
 
 
 def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
@@ -32,9 +33,25 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
             fan_out[s] += 1
             fan_in[t] += 1
 
-    # which files contain an entry point
+    # build real entry points first (skip "uncalled" and other non-real entry kinds)
+    raw_by_id = {n["id"]: n for n in raw["nodes"]}
     entry_node_ids = set(raw.get("entry_points", []))
-    entry_files = {nid.split("::", 1)[0] for nid in entry_node_ids}
+    entry_points = []
+    for nid in sorted(entry_node_ids):
+        f_id = nid.split("::", 1)[0]
+        if f_id not in file_ids:
+            continue
+        n = raw_by_id.get(nid, {})
+        kind = _entry_kind(n.get("entry_kind", ""))
+        if kind is None:
+            continue
+        entry_points.append({
+            "id": nid, "label": n.get("name", nid.split("::")[-1]),
+            "kind": kind, "node": f_id,
+        })
+
+    # derive entry_files from real entries only (so "uncalled" files don't flip dead→live)
+    entry_files = {ep["node"] for ep in entry_points}
 
     # aggregate per-file libs + traffic (function fan-out) for category/weight
     libs_by_file = defaultdict(set)
@@ -82,19 +99,6 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
         districts.append({
             "id": pkg, "name": pkg, "category": dom,
             "members": [m["id"] for m in members], "color": CATEGORY_COLOR[dom],
-        })
-
-    # entry points -> reference the containing file building
-    entry_points = []
-    raw_by_id = {n["id"]: n for n in raw["nodes"]}
-    for nid in sorted(entry_node_ids):
-        f_id = nid.split("::", 1)[0]
-        if f_id not in file_ids:
-            continue
-        n = raw_by_id.get(nid, {})
-        entry_points.append({
-            "id": nid, "label": n.get("name", nid.split("::")[-1]),
-            "kind": _entry_kind(n.get("entry_kind", "")), "node": f_id,
         })
 
     graph = {

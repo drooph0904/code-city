@@ -1,6 +1,8 @@
 from pathlib import Path
 from app.analyzer.python_ast import analyze
 from app.analyzer.classify import category, health_score, normalize, CATEGORY_COLOR
+from app.analyzer.to_city_graph import to_city_graph
+from app.schema import CityGraph
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mini_repo"
 
@@ -46,10 +48,6 @@ def test_category_no_substring_false_positives():
     assert category("billing/pricing.py", "billing", set()) == "core"
 
 
-from app.analyzer.to_city_graph import to_city_graph
-from app.schema import CityGraph
-
-
 def test_to_city_graph_validates_and_maps():
     raw = analyze(FIXTURE)
     g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
@@ -71,3 +69,12 @@ def test_to_city_graph_validates_and_maps():
     # main() entry point mapped onto its file
     assert any(ep["kind"] in ("main", "route", "command") for ep in g["entryPoints"])
     assert g["stats"]["files"] == len(files)
+
+
+def test_uncalled_is_not_entry_point_and_is_dead():
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    helpers = next(n for n in g["nodes"] if n["file"] == "helpers.py")
+    assert helpers["dead"] is True
+    assert all("helpers.py" not in ep["node"] for ep in g["entryPoints"])
+    assert any(ep["kind"] == "main" for ep in g["entryPoints"])  # real main() still present
