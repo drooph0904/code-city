@@ -6,13 +6,13 @@ const CATEGORY_COLOR: Record<string, string> = {
   frontend: "#35D0E8", data: "#3FD08A", core: "#8B93AD",
 };
 
-export function Building({ node, x }: { node: CityNode; x: number }) {
+export function Building({ node, x, z = 0 }: { node: CityNode; x: number; z?: number }) {
   const select = useCity((s) => s.select);
   const selected = useCity((s) => s.selectedId === node.id);
   const height = Math.max(0.4, node.loc * 0.02);
   return (
     <mesh
-      position={[x, height / 2, 0]}
+      position={[x, height / 2, z]}
       onClick={(e) => { e.stopPropagation(); select(node.id); }}
     >
       <boxGeometry args={[1, height, 1]} />

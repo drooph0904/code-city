@@ -4,14 +4,20 @@ import { Building } from "./Building";
 
 export default function Scene() {
   const graph = useCity((s) => s.graph);
-  const nodes = graph?.nodes ?? [];
+  const files = (graph?.nodes ?? []).filter((n) => n.kind === "file");
+  const cols = Math.max(1, Math.ceil(Math.sqrt(files.length)));
+  const spacing = 1.8;
   return (
-    <Canvas camera={{ position: [4, 4, 8], fov: 50 }} style={{ background: "#0E1228" }}>
-      <ambientLight intensity={0.5} />
-      <directionalLight position={[5, 10, 5]} intensity={1.2} />
-      {nodes.map((n, i) => (
-        <Building key={n.id} node={n} x={i * 1.6 - (nodes.length - 1) * 0.8} />
-      ))}
+    <Canvas camera={{ position: [cols * 1.6, cols * 1.4, cols * 2], fov: 50 }} style={{ background: "#0E1228" }}>
+      <ambientLight intensity={0.6} />
+      <directionalLight position={[10, 20, 10]} intensity={1.2} />
+      {files.map((n, i) => {
+        const row = Math.floor(i / cols);
+        const col = i % cols;
+        const x = (col - (cols - 1) / 2) * spacing;
+        const z = (row - Math.floor(files.length / cols) / 2) * spacing;
+        return <Building key={n.id} node={n} x={x} z={z} />;
+      })}
     </Canvas>
   );
 }
