@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Static-analysis preview: parse a Python repo into a city + call-tree.
+
+Two passes: (1) index every class/method globally; (2) build function nodes,
+resolving calls — including `var = Class(); var.method()` and `self.x = Class()`
+delegation — so the call tree is accurate enough to walk like a pipeline.
+Emits files (city), nodes (functions w/ code, libs, resolved ordered calls,
+return expression), and entry points (with descriptions).
+"""
+import ast
+import json
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+ROUTE_HINTS = ("route", "get", "post", "put", "delete", "patch", "command",
+               "websocket", "task", "callback")
+NOTABLE_METHODS = {
+    "create", "embeddings", "embed", "completions", "complete", "generate",
+    "generate_content", "invoke", "predict", "encode", "similarity", "rerank",
+    "transform", "fit", "fit_transform", "dot", "array", "dataframe", "read_csv",
+    "loads", "load", "dumps", "dump", "get", "post", "put", "request",
+    "run", "check_output", "iter_commits", "clone", "execute", "query",
+}
+TRANSFORM_RULES = [
+    (("embed", "encode", "vectoriz"), "embeddings (vectors)"),
+    (("chunk", "split"), "text chunks"),
+    (("summar",), "summary text"),
+    (("retriev", "search", "rank", "rerank"), "retrieved results"),
+    (("score", "judge", "eval", "grade"), "scores"),
+    (("parse", "load", "read"), "parsed data"),
+    (("generat", "build", "create", "compose", "make", "render", "format", "tweet"), "generated output"),
+    (("save", "write", "store", "persist"), "persisted"),
+]
+
+
+def leading_summary(source, tree):
+    doc = ast.get_docstring(tree)
+    if doc:
+        return doc.strip().splitlines()[0][:160]
+    block = []
+    for ln in source.splitlines():
+        s = ln.strip()
+        if s.startswith("#"):
+            text = s.lstrip("#").strip().strip("━—-= •").strip()
+            if text and not set(text) <= {"━", "—", "-", "=", "•"}:
+                block.append(text)
+        elif s == "" and not block:
+            continue
+        else:
+            break
+    return block[0][:160] if block else ""
+
+
+def complexity(node):
+    score = 1
+    for n in ast.walk(node):
+        if isinstance(n, (ast.If, ast.For, ast.While, ast.ExceptHandler,
+                          ast.With, ast.BoolOp, ast.IfExp, ast.comprehension)):
+            score += 1
+    return score
+
+
+def call_names(node):
+    out = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Call):
+            f = n.func
+            if isinstance(f, ast.Name):
+                out.add(f.id)
+            elif isinstance(f, ast.Attribute):
+                out.add(f.attr)
+    return out
+
+
+def annot(a):
+    try:
+        return ast.unparse(a) if a is not None else ""
+    except Exception:
+        return ""
+
+
+def transform_label(name, returns, doc):
+    if returns and returns not in ("None", "NoneType"):
+        return returns
+    low = name.lower()
+    for keys, label in TRANSFORM_RULES:
+        if any(k in low for k in keys):
+            return label
+    return doc[:60] if doc else "data"
+
+
+def humanize(qual):
+    name = qual.split(".")[-1].lstrip("_")
+    out = []
+    for i, ch in enumerate(name):
+        if ch == "_":
+            out.append(" ")
+        elif ch.isupper() and i > 0 and name[i - 1].islower():
+            out.append(" " + ch.lower())
+        else:
+            out.append(ch)
+    return "".join(out).strip() or qual
+
+
+def decorator_names(node):
+    out = []
+    for d in getattr(node, "decorator_list", []):
+        for sub in ast.walk(d):
+            if isinstance(sub, ast.Name):
+                out.append(sub.id)
+            elif isinstance(sub, ast.Attribute):
+                out.append(sub.attr)
+    return out
+
+
+def is_main_guard(test):
+    return (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
+            and test.left.id == "__name__")
+
+
+def entry_kind(name, decos, in_main, has_route):
+    if has_route:
+        return "route/command"
+    if name == "main":
+        return "main()"
+    if name in in_main:
+        return "__main__"
+    return None
+
+
+def _dotted_parts(func):
+    parts, cur = [], func
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+    parts.reverse()
+    return parts
+
+
+def external_calls(node, alias, fromimp):
+    found = []
+    for n in ast.walk(node):
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        if isinstance(f, ast.Name):
+            if f.id in fromimp:
+                found.append(fromimp[f.id] + "()")
+        elif isinstance(f, ast.Attribute):
+            parts = _dotted_parts(f)
+            if len(parts) < 2:
+                continue
+            root, method = parts[0], parts[-1]
+            if root in alias:
+                found.append(alias[root] + "." + ".".join(parts[1:]) + "()")
+            elif method.lower() in NOTABLE_METHODS:
+                found.append(".".join(parts) + "()")
+    seen, out = set(), []
+    for c in found:
+        if c not in seen:
+            seen.add(c)
+            out.append(c)
+    return out[:6]
+
+
+def return_expr(node):
+    best, bl = "", -1
+    for n in ast.walk(node):
+        if isinstance(n, ast.Return) and n.value is not None and getattr(n, "lineno", 0) > bl:
+            bl = n.lineno
+            try:
+                best = ast.unparse(n.value)
+            except Exception:
+                best = ""
+    return best[:80]
+
+
+def _ctor_class(call, fromimp, class_methods):
+    f = call.func
+    cname = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else None)
+    if not cname:
+        return None
+    if cname in fromimp:
+        cname = fromimp[cname].split(".")[-1]
+    return cname if cname in class_methods else None
+
+
+def _base_key(expr):
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id == "self":
+        return "self." + expr.attr
+    return None
+
+
+def local_var_types(node, fromimp, class_methods):
+    lv = {}
+    for n in ast.walk(node):
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
+            cls = _ctor_class(n.value, fromimp, class_methods)
+            if not cls:
+                continue
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    lv[t.id] = cls
+                elif isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                    lv["self." + t.attr] = cls
+    return lv
+
+
+def ordered_resolved(node, lv, class_methods, defs_index, self_id):
+    calls = []
+    for n in ast.walk(node):
+        if isinstance(n, ast.Call):
+            calls.append((getattr(n, "lineno", 0), getattr(n, "col_offset", 0), n.func))
+    calls.sort(key=lambda x: (x[0], x[1]))
+    ids = []
+    for _, _, f in calls:
+        tid = None
+        if isinstance(f, ast.Name):
+            tid = defs_index.get(f.id)
+        elif isinstance(f, ast.Attribute):
+            bk = _base_key(f.value)
+            if bk and bk in lv:
+                tid = class_methods.get(lv[bk], {}).get(f.attr)
+            if tid is None:
+                tid = defs_index.get(f.attr)
+        if tid and tid != self_id and (not ids or ids[-1] != tid):
+            ids.append(tid)
+    return ids
+
+
+def git_churn(repo):
+    churn = {}
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "log", "--since=90.days", "--name-only", "--pretty=format:"],
+            capture_output=True, text=True, timeout=20).stdout
+        for line in out.splitlines():
+            line = line.strip()
+            if line.endswith(".py"):
+                churn[line] = churn.get(line, 0) + 1
+    except Exception:
+        pass
+    return churn
+
+
+def analyze(repo):
+    repo = repo.resolve()
+    churn = git_churn(repo)
+    py_files = [p for p in repo.rglob("*.py")
+                if not any(part in ("venv", ".venv", "site-packages", "node_modules",
+                                    "__pycache__", "build", "dist")
+                           or part.startswith(".") for part in p.relative_to(repo).parts)]
+    parsed = []
+    for path in sorted(py_files):
+        rel = path.relative_to(repo).as_posix()
+        try:
+            src = path.read_text(encoding="utf-8")
+            tree = ast.parse(src)
+        except Exception:
+            continue
+        pkg = str(Path(rel).parent) if str(Path(rel).parent) != "." else "(root)"
+        parsed.append((rel, src, tree, pkg, "test" in rel.lower()))
+
+    # PASS 1 — global indexes
+    defs_index, class_methods, class_self = {}, {}, {}
+    for rel, src, tree, pkg, is_test in parsed:
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defs_index[node.name] = f"{rel}::{node.name}"
+            elif isinstance(node, ast.ClassDef):
+                defs_index[node.name] = f"{rel}::{node.name}"
+                m = {}
+                for mm in node.body:
+                    if isinstance(mm, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        mid = f"{rel}::{node.name}.{mm.name}"
+                        defs_index[mm.name] = mid
+                        m[mm.name] = mid
+                class_methods[node.name] = m
+    for rel, src, tree, pkg, is_test in parsed:
+        fi = {}
+        for nd in ast.walk(tree):
+            if isinstance(nd, ast.ImportFrom) and nd.module:
+                for a in nd.names:
+                    fi[a.asname or a.name] = f"{nd.module}.{a.name}"
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                sa = {}
+                for mm in node.body:
+                    if isinstance(mm, (ast.FunctionDef, ast.AsyncFunctionDef)) and mm.name == "__init__":
+                        for n in ast.walk(mm):
+                            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
+                                cls = _ctor_class(n.value, fi, class_methods)
+                                if not cls:
+                                    continue
+                                for t in n.targets:
+                                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                                        sa["self." + t.attr] = cls
+                class_self[node.name] = sa
+
+    # PASS 2 — build nodes
+    file_records, nodes = [], []
+    for rel, src, tree, pkg, is_test in parsed:
+        alias, fromimp = {}, {}
+        for nd in ast.walk(tree):
+            if isinstance(nd, ast.Import):
+                for a in nd.names:
+                    alias[a.asname or a.name.split(".")[0]] = a.name
+            elif isinstance(nd, ast.ImportFrom) and nd.module:
+                for a in nd.names:
+                    fromimp[a.asname or a.name] = f"{nd.module}.{a.name}"
+        in_main = set()
+        for node in tree.body:
+            if isinstance(node, ast.If) and is_main_guard(node.test):
+                in_main |= call_names(node)
+        loc = len([l for l in src.splitlines() if l.strip()])
+        funcs, classes, imports = [], [], set()
+
+        def make_fn(node, qual, owner=None):
+            decos = decorator_names(node)
+            has_route = any(any(h in d.lower() for h in ROUTE_HINTS) for d in decos)
+            fid = f"{rel}::{qual}"
+            ek = entry_kind(node.name, decos, in_main, has_route)
+            ds = ast.get_docstring(node)
+            doc1 = ds.strip().splitlines()[0][:80] if ds else ""
+            full_doc = ds.strip()[:240] if ds else ""
+            returns = annot(node.returns)
+            params = [a.arg + (": " + annot(a.annotation) if a.annotation else "")
+                      for a in node.args.args if a.arg not in ("self", "cls")]
+            try:
+                code = textwrap.dedent(
+                    "\n".join(src.splitlines()[node.lineno - 1:(node.end_lineno or node.lineno)]))
+                if len(code) > 4000:
+                    code = code[:4000] + "\n# … (truncated)"
+            except Exception:
+                code = ""
+            lv = local_var_types(node, fromimp, class_methods)
+            if owner and owner in class_self:
+                lv = {**class_self[owner], **lv}
+            rec = {"id": fid, "name": qual, "file": rel, "package": pkg, "code": code,
+                   "line": node.lineno, "is_test": is_test,
+                   "loc": (node.end_lineno or node.lineno) - node.lineno + 1,
+                   "complexity": complexity(node), "returns": returns, "params": params,
+                   "doc": doc1, "full_doc": full_doc,
+                   "transform": transform_label(node.name, returns, doc1),
+                   "ret_expr": return_expr(node),
+                   "ordered_call_ids": ordered_resolved(node, lv, class_methods, defs_index, fid),
+                   "libs": external_calls(node, alias, fromimp), "entry_kind": ek}
+            return rec
+
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                rec = make_fn(node, node.name)
+                funcs.append({k: rec[k] for k in ("id", "name", "line", "loc", "complexity")})
+                nodes.append(rec)
+            elif isinstance(node, ast.ClassDef):
+                methods = []
+                for m in node.body:
+                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        rec = make_fn(m, f"{node.name}.{m.name}", node.name)
+                        methods.append({k: rec[k] for k in ("id", "name", "line", "loc", "complexity")})
+                        nodes.append(rec)
+                classes.append({"id": f"{rel}::{node.name}", "name": node.name,
+                                "line": node.lineno, "methods": methods})
+        for nd in ast.walk(tree):
+            if isinstance(nd, ast.ImportFrom) and nd.module:
+                imports.add(nd.module.split(".")[-1])
+            elif isinstance(nd, ast.Import):
+                for a in nd.names:
+                    imports.add(a.name.split(".")[-1])
+        fcx = sum(f["complexity"] for f in funcs) + sum(
+            m["complexity"] for c in classes for m in c["methods"]) or 1
+        file_records.append({"id": rel, "name": Path(rel).name, "package": pkg, "path": rel,
+                             "loc": loc, "complexity": fcx, "summary": leading_summary(src, tree),
+                             "churn": churn.get(rel, 0), "is_test": is_test,
+                             "functions": funcs, "classes": classes, "_imports": sorted(imports)})
+
+    stems = {Path(f["path"]).stem: f["id"] for f in file_records}
+    import_edges = []
+    for f in file_records:
+        for imp in f.pop("_imports"):
+            if imp in stems and stems[imp] != f["id"]:
+                import_edges.append({"source": f["id"], "target": stems[imp]})
+
+    indeg = {n["id"]: 0 for n in nodes}
+    flow_edges = []
+    for n in nodes:
+        for tgt in n["ordered_call_ids"]:
+            if tgt in indeg:
+                flow_edges.append({"source": n["id"], "target": tgt})
+                indeg[tgt] += 1
+        n["out"] = sorted(set(n["ordered_call_ids"]))
+
+    repo_mods = set(stems) | {p for f in file_records for p in Path(f["path"]).parts[:-1]}
+    for n in nodes:
+        n["libs"] = [c for c in n["libs"]
+                     if c.split(".")[0] == "self" or c.split(".")[0] not in repo_mods]
+        prim = n["libs"][0] if n["libs"] else ""
+        n["desc"] = n.get("doc") or (humanize(n["name"]) + (f" — calls {prim}" if prim else ""))
+        n["entry_desc"] = n.get("full_doc") or n["desc"]
+
+    for n in nodes:
+        if n["entry_kind"] is None and indeg[n["id"]] == 0 and not n["is_test"] and "." not in n["name"]:
+            n["entry_kind"] = "uncalled"
+        n["is_entry"] = n["entry_kind"] is not None
+
+    return {
+        "repo": repo.name, "files": file_records, "nodes": nodes,
+        "import_edges": import_edges, "flow_edges": flow_edges,
+        "entry_points": [n["id"] for n in nodes if n["is_entry"] and not n["is_test"]],
+        "stats": {"files": len(file_records), "functions": len(nodes),
+                  "edges": len(flow_edges), "loc": sum(f["loc"] for f in file_records),
+                  "entries": sum(1 for n in nodes if n["is_entry"] and not n["is_test"])},
+    }
+
+
+if __name__ == "__main__":
+    target = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+    g = analyze(target)
+    (Path(__file__).parent / "graph.json").write_text(json.dumps(g, indent=2))
+    print(f"{g['stats']['files']} files, {g['stats']['functions']} fns, "
+          f"{g['stats']['entries']} entry points, {g['stats']['edges']} edges")
