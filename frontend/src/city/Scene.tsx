@@ -12,10 +12,11 @@ export default function Scene() {
       <ambientLight intensity={0.6} />
       <directionalLight position={[10, 20, 10]} intensity={1.2} />
       {files.map((n, i) => {
+        const rows = Math.ceil(files.length / cols);
         const row = Math.floor(i / cols);
         const col = i % cols;
         const x = (col - (cols - 1) / 2) * spacing;
-        const z = (row - Math.floor(files.length / cols) / 2) * spacing;
+        const z = (row - (rows - 1) / 2) * spacing;
         return <Building key={n.id} node={n} x={x} z={z} />;
       })}
     </Canvas>

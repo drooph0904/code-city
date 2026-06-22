@@ -71,14 +71,15 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
         path, pkg = f["path"], f.get("package", "(root)")
         cat = category(path, pkg, libs_by_file[path])
         fin, fout = fan_in[fid], fan_out[fid]
-        dead = fin == 0 and fid not in entry_files
+        basename = path.rsplit("/", 1)[-1]
+        dead = fin == 0 and fid not in entry_files and basename not in ("__init__.py", "__main__.py")
         funcs = nodes_by_file.get(path, [])
         nodes.append({
             "id": fid, "kind": "file", "name": f["name"], "file": path, "package": pkg,
             "district": pkg,
             "loc": f.get("loc", 0), "complexity": f.get("complexity", 0),
             "fanIn": fin, "fanOut": fout,
-            "exports": len(funcs) + len(f.get("classes", [])),
+            "exports": len(f.get("functions", [])) + len(f.get("classes", [])),
             "category": cat,
             "health": health_score(f.get("complexity", 0), f.get("churn", 0), dead),
             "trafficWeight": round(normalize(fin + fout + calls_by_file[path], max_traffic), 3),
@@ -106,7 +107,7 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
         "nodes": nodes, "edges": edges, "districts": districts,
         "entryPoints": entry_points, "flows": [],
         "stats": {
-            "files": len(nodes), "functions": len(raw["nodes"]),
+            "files": len(nodes), "functions": len([n for n in raw["nodes"] if n["file"] in file_ids]),
             "edges": len(edges), "loc": sum(n["loc"] for n in nodes),
             "entryPoints": len(entry_points),
         },

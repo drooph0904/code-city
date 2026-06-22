@@ -71,6 +71,16 @@ def test_to_city_graph_validates_and_maps():
     assert g["stats"]["files"] == len(files)
 
 
+def test_init_not_dead_and_exports_excludes_methods():
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    by_file = {n["file"]: n for n in g["nodes"] if n["kind"] == "file"}
+    # package markers are not dead code
+    assert by_file["__init__.py"]["dead"] is False
+    # models.py: 1 class with 2 methods, 0 top-level funcs -> exports counts the class only
+    assert by_file["models.py"]["exports"] == 1
+
+
 def test_uncalled_is_not_entry_point_and_is_dead():
     raw = analyze(FIXTURE)
     g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
