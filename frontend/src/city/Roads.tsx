@@ -26,7 +26,6 @@ const MIN_PER_DISTRICT = 2;
 const MAX_TRAFFIC_DOTS = 22; // cap animated dots in focused mode
 const DOT_SPEED = 0.18;      // units/sec along t∈[0,1]
 const Y_LIFT = 0.08;         // road arc start/end height
-const ARC_LIFT = 0.4;        // extra Y for curve midpoint control
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined") return false;
@@ -36,8 +35,11 @@ function prefersReducedMotion(): boolean {
 // Build a pre-sampled segment from two positions
 function makeSegment(from: string, to: string, score: number, a: Pos, b: Pos) {
   const midX = (a.x + b.x) / 2;
-  const midY = Y_LIFT + ARC_LIFT;
   const midZ = (a.z + b.z) / 2;
+  // Lift scales with horizontal distance so roads arc well above tall buildings.
+  // Short roads still lift at least 3 units (above most towers); longer roads arc higher.
+  const dist = Math.hypot(b.x - a.x, b.z - a.z);
+  const midY = Math.max(3.0, dist * 0.28);
   const curve = new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(a.x, Y_LIFT, a.z),
     new THREE.Vector3(midX, midY, midZ),
