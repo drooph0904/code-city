@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useEffect } from "react";
 import type { CityNode } from "../types/cityGraph";
 import { useCity } from "../store/useCity";
 import { getWindowTexture } from "./windowTexture";
@@ -27,6 +27,8 @@ export function Building({ node, x, z = 0 }: { node: CityNode; x: number; z?: nu
     t.repeat.set(1, Math.max(1, Math.round(height / 2)));
     return t;
   }, [height]);
+
+  useEffect(() => () => { winTex.dispose(); }, [winTex]);
 
   return (
     <mesh

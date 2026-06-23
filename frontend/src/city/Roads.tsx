@@ -11,6 +11,8 @@ interface RoadsProps {
   positions: Map<string, Pos>;
 }
 
+const _scratch = new THREE.Vector3(); // reusable scratch — avoids per-frame allocation
+
 const MAX_ROADS = 40;        // cap visible road lines
 const MAX_TRAFFIC_DOTS = 22; // cap animated dots
 const DOT_SPEED = 0.18;      // units/sec along t∈[0,1]
@@ -72,8 +74,8 @@ export function Roads({ graph, positions }: RoadsProps) {
       if (!edge) return;
       // Advance t, wrapping [0,1]
       const t = ((dotOffsets[i] + clock.getElapsedTime() * DOT_SPEED) % 1 + 1) % 1;
-      const pt = edge.curve.getPointAt(t);
-      mesh.position.set(pt.x, pt.y + 0.06, pt.z);
+      edge.curve.getPointAt(t, _scratch);
+      mesh.position.set(_scratch.x, _scratch.y + 0.06, _scratch.z);
     });
   });
 

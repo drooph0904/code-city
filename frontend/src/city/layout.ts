@@ -56,14 +56,14 @@ export function layoutCity(graph: CityGraph): CityLayout {
   const buildings = new Map<string, { x: number; z: number }>();
   const districts: CityLayout["districts"] = [];
 
-  const maxPlot = Math.max(
+  const maxPlot = ids.length ? Math.max(
     ...ids.map((did) => {
       const m = groups.get(did)!;
       const c = Math.max(1, Math.ceil(Math.sqrt(m.length)));
       const r = Math.ceil(m.length / c);
       return Math.max(c, r) * CELL;
     }),
-  );
+  ) : 0;
 
   ids.forEach((did, di) => {
     const members = groups.get(did)!;
