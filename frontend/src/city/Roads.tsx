@@ -14,8 +14,10 @@ interface RoadsProps {
 
 const _scratch = new THREE.Vector3(); // reusable scratch — avoids per-frame allocation
 
-// Default (nothing selected) — show top ~20 strongest roads at a readable opacity; no traffic dots
-const MAX_AMBIENT_ROADS = 20;
+// Default (nothing selected) — show top ~28 roads by endpoint importance; no traffic dots
+const MAX_AMBIENT_ROADS = 28;
+// Per-district minimum: ensure each district with edges gets at least this many visible roads
+const MIN_PER_DISTRICT = 2;
 // Focused (building selected) — show all edges touching it, bright
 const MAX_TRAFFIC_DOTS = 22; // cap animated dots in focused mode
 const DOT_SPEED = 0.18;      // units/sec along t∈[0,1]
@@ -28,7 +30,7 @@ function prefersReducedMotion(): boolean {
 }
 
 // Build a pre-sampled segment from two positions
-function makeSegment(from: string, to: string, weight: number, a: Pos, b: Pos) {
+function makeSegment(from: string, to: string, score: number, a: Pos, b: Pos) {
   const midX = (a.x + b.x) / 2;
   const midY = Y_LIFT + ARC_LIFT;
   const midZ = (a.z + b.z) / 2;
@@ -37,20 +39,35 @@ function makeSegment(from: string, to: string, weight: number, a: Pos, b: Pos) {
     new THREE.Vector3(midX, midY, midZ),
     new THREE.Vector3(b.x, Y_LIFT, b.z),
   );
-  return { from, to, weight, curve, points: curve.getPoints(12) };
+  return { from, to, score, curve, points: curve.getPoints(12) };
 }
 
 export function Roads({ graph, positions }: RoadsProps) {
   const selectedId = useCity((s) => s.selectedId);
 
-  // All valid import edges, sorted by weight descending
+  // All valid import edges ranked by endpoint importance (fanIn+fanOut of both endpoints).
+  // Raw weight is always 1 for import edges so we rank by node connectivity instead.
   const allSegments = useMemo(() => {
-    return graph.edges
+    // Build node lookup for fast fanIn/fanOut access
+    const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+    const districtOf = (id: string) => nodeMap.get(id)?.district ?? nodeMap.get(id)?.package ?? "(root)";
+
+    const scored = graph.edges
       .filter((e) => e.kind === "import")
-      .map((e) => ({ from: e.from, to: e.to, weight: e.weight ?? 1 }))
-      .filter((s) => positions.has(s.from) && positions.has(s.to))
-      .map((s) => makeSegment(s.from, s.to, s.weight, positions.get(s.from)!, positions.get(s.to)!))
-      .sort((x, y) => y.weight - x.weight);
+      .filter((e) => positions.has(e.from) && positions.has(e.to))
+      .map((e) => {
+        const nf = nodeMap.get(e.from);
+        const nt = nodeMap.get(e.to);
+        const score =
+          ((nf?.fanIn ?? 0) + (nf?.fanOut ?? 0)) +
+          ((nt?.fanIn ?? 0) + (nt?.fanOut ?? 0));
+        return { from: e.from, to: e.to, score, districtFrom: districtOf(e.from), districtTo: districtOf(e.to) };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    return scored.map((s) =>
+      makeSegment(s.from, s.to, s.score, positions.get(s.from)!, positions.get(s.to)!)
+    );
   }, [graph, positions]);
 
   // Focused segments: only edges touching selectedId
@@ -59,10 +76,37 @@ export function Roads({ graph, positions }: RoadsProps) {
     return allSegments.filter((s) => s.from === selectedId || s.to === selectedId);
   }, [allSegments, selectedId]);
 
-  // Ambient segments: top N strongest by weight, shown when nothing is selected
+  // Ambient segments: guarantee per-district coverage then fill by global score.
+  // This ensures no district is left with zero visible roads even if its edges rank low.
   const ambientSegments = useMemo(() => {
-    return allSegments.slice(0, MAX_AMBIENT_ROADS);
-  }, [allSegments]);
+    // Build node district lookup
+    const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+    const districtOf = (id: string) => nodeMap.get(id)?.district ?? nodeMap.get(id)?.package ?? "(root)";
+
+    const selected = new Set<number>();
+    // Phase 1: per-district coverage — track district pairs to avoid duplication
+    const districtCoverage = new Map<string, number>(); // districtKey → count
+    allSegments.forEach((s, i) => {
+      const da = districtOf(s.from);
+      const db = districtOf(s.to);
+      // Use canonical key (sorted) for the district pair
+      const pairKey = [da, db].sort().join("||");
+      // Cover each distinct district that appears as endpoint
+      for (const dk of [da, db]) {
+        const covered = districtCoverage.get(dk) ?? 0;
+        if (covered < MIN_PER_DISTRICT) {
+          selected.add(i);
+          districtCoverage.set(dk, covered + 1);
+          districtCoverage.set(pairKey, (districtCoverage.get(pairKey) ?? 0) + 1);
+        }
+      }
+    });
+    // Phase 2: fill remaining slots by global score (already sorted desc)
+    for (let i = 0; i < allSegments.length && selected.size < MAX_AMBIENT_ROADS; i++) {
+      selected.add(i);
+    }
+    return [...selected].sort((a, b) => a - b).map((i) => allSegments[i]);
+  }, [allSegments, graph.nodes]);
 
   // Which segments are visible (and which mode)
   const isFocused = selectedId !== null && focusedSegments !== null;
@@ -109,7 +153,7 @@ export function Roads({ graph, positions }: RoadsProps) {
           points={s.points}
           color="#9DB2FF"
           transparent
-          opacity={isFocused ? 0.9 : 0.3}
+          opacity={isFocused ? 0.9 : 0.28}
           lineWidth={isFocused ? 1.5 : 1.0}
         />
       ))}

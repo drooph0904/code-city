@@ -23,7 +23,7 @@ export interface CityLayout {
 }
 
 const CELL = 1.8;        // building cell size
-const DISTRICT_GAP = 2;  // gap between district plots — tightened for connected cityscape
+const DISTRICT_GAP = 1;  // gap between district plots — tightened ~40% for connected cityscape
 
 // Deterministic hash of a string → float in [0, 1)
 function hashStr(s: string): number {
