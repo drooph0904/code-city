@@ -74,12 +74,13 @@ export default function Scene() {
         <DistrictZone key={d.id} d={d} />
       ))}
 
-      {/* Buildings placed at layout positions */}
+      {/* Buildings placed at layout positions, colored by district's modal category */}
       {files.map((n) => {
         const pos = layout?.buildings.get(n.id);
         const x = pos?.x ?? 0;
         const z = pos?.z ?? 0;
-        return <Building key={n.id} node={n} x={x} z={z} />;
+        const districtColor = layout?.districts.find((d) => d.id === n.district)?.color;
+        return <Building key={n.id} node={n} x={x} z={z} districtColor={districtColor} />;
       })}
 
       {/* Entry-point / route labels floating above their buildings */}

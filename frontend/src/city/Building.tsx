@@ -11,14 +11,14 @@ const CATEGORY_COLOR: Record<string, string> = {
 
 const FOOTPRINT = 0.8;
 
-export function Building({ node, x, z = 0 }: { node: CityNode; x: number; z?: number }) {
+export function Building({ node, x, z = 0, districtColor }: { node: CityNode; x: number; z?: number; districtColor?: string }) {
   const select = useCity((s) => s.select);
   const hover = useCity((s) => s.hover);
   const selected = useCity((s) => s.selectedId === node.id);
   const hovered = useCity((s) => s.hoveredId === node.id);
   const height = Math.max(0.4, node.loc * 0.02);
 
-  const bodyColor = CATEGORY_COLOR[node.category] ?? "#8B93AD";
+  const bodyColor = districtColor ?? CATEGORY_COLOR[node.category] ?? "#8B93AD";
 
   const winTex = useMemo(() => {
     // Clone the shared base texture so each building owns its own `repeat`
