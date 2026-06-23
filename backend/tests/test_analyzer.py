@@ -225,3 +225,77 @@ def test_flow_path_contains_only_non_test_files():
             assert fid not in test_file_ids, (
                 f"Test file {fid!r} found in flow path for {flow['name']!r}"
             )
+
+
+# ---------------------------------------------------------------------------
+# Part 3: Flow descriptions and steps (M3)
+# ---------------------------------------------------------------------------
+
+def test_flows_have_description_and_steps():
+    """Every flow must have a description string and non-empty steps list."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    CityGraph.model_validate(g)
+    assert g["flows"], "Expected at least one flow"
+    for flow in g["flows"]:
+        assert "description" in flow, f"Flow {flow['name']!r} missing 'description'"
+        assert "steps" in flow, f"Flow {flow['name']!r} missing 'steps'"
+        assert isinstance(flow["description"], str)
+        assert isinstance(flow["steps"], list)
+
+
+def test_flow_steps_aligned_with_path():
+    """steps must be 1:1 aligned with path (same length, same file ids in order)."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    for flow in g["flows"]:
+        path = flow["path"]
+        steps = flow["steps"]
+        assert len(steps) == len(path), (
+            f"Flow {flow['name']!r}: len(steps)={len(steps)} != len(path)={len(path)}"
+        )
+        for i, (step, fid) in enumerate(zip(steps, path)):
+            assert step["file"] == fid, (
+                f"Flow {flow['name']!r} step[{i}].file={step['file']!r} "
+                f"does not match path[{i}]={fid!r}"
+            )
+
+
+def test_flow_first_step_label_is_entry_label():
+    """The first step of each flow uses the flow's entry route/function label."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    for flow in g["flows"]:
+        assert flow["steps"], f"Flow {flow['name']!r} has no steps"
+        first_step = flow["steps"][0]
+        assert first_step["label"] == flow["name"], (
+            f"Flow {flow['name']!r}: first step label {first_step['label']!r} "
+            f"does not match flow name {flow['name']!r}"
+        )
+
+
+def test_flow_steps_have_label_and_desc_fields():
+    """Every step must have non-empty 'file', 'label', and a 'desc' field."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    for flow in g["flows"]:
+        for i, step in enumerate(flow["steps"]):
+            assert step.get("file"), f"Flow {flow['name']!r} step[{i}] missing file"
+            assert step.get("label"), f"Flow {flow['name']!r} step[{i}] missing label"
+            assert "desc" in step, f"Flow {flow['name']!r} step[{i}] missing desc key"
+
+
+def test_main_flow_steps_pipeline():
+    """The main() flow steps should include labels for each file in the pipeline."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    main_flow = next(
+        (f for f in g["flows"] if "main.py" in f["entryPoint"]),
+        None,
+    )
+    assert main_flow is not None, "No main flow found"
+    labels = [s["label"] for s in main_flow["steps"]]
+    # First step uses flow's name (the entry label, e.g. "main")
+    assert labels[0] == main_flow["name"]
+    # All steps have a label
+    assert all(labels), f"Some steps have empty labels: {labels}"

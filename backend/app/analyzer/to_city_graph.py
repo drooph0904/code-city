@@ -64,6 +64,17 @@ _FLOW_MAX_FILES = 8   # cap path length
 _FLOW_MAX_NODES = 64  # cap BFS expansion to avoid infinite loops
 
 
+def _humanize(name: str) -> str:
+    """Convert snake_case function name to a readable description."""
+    return name.replace("_", " ").strip()
+
+
+def _node_desc(n: dict) -> str:
+    """Get the best one-line description for a function node, trimmed to 160 chars."""
+    desc = (n.get("desc") or n.get("transform") or _humanize(n.get("name", ""))).strip()
+    return desc[:160]
+
+
 def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
     """BFS-trace call graph from each entry point to produce an ordered file path.
 
@@ -74,6 +85,8 @@ def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
       - Keep only file_ids in the non-test set.
       - Prepend the entry point's own file as the first hop.
       - Emit a Flow only if the path spans >= 2 distinct files.
+      - Populate description (entry node's entry_desc/desc) and steps (per-file
+        representative function node info, aligned 1:1 with path).
     """
     flows = []
     for ep in entry_points:
@@ -85,10 +98,15 @@ def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
         visited_nodes: set[str] = set()
         queue = [ep_id]
         ordered_files: list[str] = []
+        # Track first function node seen per file for step labels/descs
+        first_node_for_file: dict[str, dict] = {}
 
         # Add entry file first
+        ep_node = raw_by_id.get(ep_id)
         if ep_file in file_ids:
             ordered_files.append(ep_file)
+            if ep_node is not None:
+                first_node_for_file[ep_file] = ep_node
 
         node_count = 0
         while queue and node_count < _FLOW_MAX_NODES:
@@ -109,17 +127,43 @@ def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
                     # Dedupe consecutive
                     if not ordered_files or ordered_files[-1] != callee_file:
                         ordered_files.append(callee_file)
+                        # Record first node for this file
+                        callee_node = raw_by_id.get(callee_id)
+                        if callee_node is not None and callee_file not in first_node_for_file:
+                            first_node_for_file[callee_file] = callee_node
                     if len(ordered_files) >= _FLOW_MAX_FILES:
                         queue = []
                         break
                 queue.append(callee_id)
 
         if len(ordered_files) >= 2:
+            # Build description from entry node
+            entry_n = ep_node or {}
+            raw_desc = (entry_n.get("entry_desc") or entry_n.get("desc") or "").strip()
+            description = raw_desc[:200]
+
+            # Build steps aligned 1:1 with path
+            steps = []
+            for i, fid in enumerate(ordered_files):
+                node = first_node_for_file.get(fid, {})
+                if i == 0:
+                    step_label = ep_label
+                else:
+                    step_label = node.get("name") or fid.split("::")[-1]
+                step_desc = _node_desc(node) if node else ""
+                steps.append({
+                    "file": fid,
+                    "label": step_label,
+                    "desc": step_desc,
+                })
+
             flows.append({
                 "id": ep_id,
                 "name": ep_label,
                 "entryPoint": ep_id,
                 "path": ordered_files,
+                "description": description,
+                "steps": steps,
             })
     return flows
 

@@ -48,11 +48,19 @@ class EntryPoint(BaseModel):
     node: str
 
 
+class FlowStep(BaseModel):
+    file: str        # file id of this step
+    label: str       # function/route name for this step
+    desc: str = ""   # one-line "what this step does"
+
+
 class Flow(BaseModel):
     id: str
     name: str
     entryPoint: str
-    path: list[str]
+    path: list[str]            # KEEP: file ids used by frontend for roads
+    description: str = ""      # what this endpoint/route does overall
+    steps: list[FlowStep] = [] # per-step descriptions, aligned to path
 
 
 class Stats(BaseModel):
