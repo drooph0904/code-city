@@ -7,8 +7,10 @@ interface CityState {
   loading: boolean;
   error: string | null;
   selectedId: string | null;
+  hoveredId: string | null;
   load: (repo: string) => Promise<void>;
   select: (id: string | null) => void;
+  hover: (id: string | null) => void;
 }
 
 export const useCity = create<CityState>((set) => ({
@@ -16,6 +18,7 @@ export const useCity = create<CityState>((set) => ({
   loading: false,
   error: null,
   selectedId: null,
+  hoveredId: null,
   load: async (repo) => {
     set({ loading: true, error: null });
     try {
@@ -26,4 +29,5 @@ export const useCity = create<CityState>((set) => ({
     }
   },
   select: (id) => set({ selectedId: id }),
+  hover: (id) => set({ hoveredId: id }),
 }));

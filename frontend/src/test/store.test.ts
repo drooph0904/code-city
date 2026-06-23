@@ -10,7 +10,7 @@ vi.mock("../api/client", () => ({
 
 import { useCity } from "../store/useCity";
 
-beforeEach(() => useCity.setState({ graph: null, loading: false, error: null, selectedId: null }));
+beforeEach(() => useCity.setState({ graph: null, loading: false, error: null, selectedId: null, hoveredId: null }));
 
 describe("useCity", () => {
   it("load() populates the graph", async () => {
@@ -33,5 +33,12 @@ describe("useCity", () => {
   it("select() sets selectedId", () => {
     useCity.getState().select("api/server.py");
     expect(useCity.getState().selectedId).toBe("api/server.py");
+  });
+
+  it("hover() sets hoveredId and clears it", () => {
+    useCity.getState().hover("api/server.py");
+    expect(useCity.getState().hoveredId).toBe("api/server.py");
+    useCity.getState().hover(null);
+    expect(useCity.getState().hoveredId).toBeNull();
   });
 });

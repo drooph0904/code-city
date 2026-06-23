@@ -7,6 +7,7 @@ import { useCity } from "../store/useCity";
 import { Building } from "./Building";
 import { DistrictZone } from "./DistrictZone";
 import { Roads } from "./Roads";
+import { EntryPointLabels } from "./EntryPointLabels";
 import { layoutCity } from "./layout";
 
 export default function Scene() {
@@ -80,6 +81,11 @@ export default function Scene() {
         const z = pos?.z ?? 0;
         return <Building key={n.id} node={n} x={x} z={z} />;
       })}
+
+      {/* Entry-point / route labels floating above their buildings */}
+      {layout && graph && (
+        <EntryPointLabels graph={graph} buildings={layout.buildings} />
+      )}
 
       {/* Minimal bloom — only brightest highlights (selection glow) bloom */}
       <EffectComposer>
