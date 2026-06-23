@@ -336,7 +336,7 @@ def ordered_resolved(node, lv, class_methods, defs_index, self_id):
 
         if is_deferred:
             for arg in call.args:
-                if isinstance(arg, (ast.Name, ast.Attribute)) and not isinstance(arg, ast.Call):
+                if isinstance(arg, (ast.Name, ast.Attribute)):
                     atid = _resolve_func_ref(arg, lv, class_methods, defs_index)
                     if atid and atid != self_id and (not ids or ids[-1] != atid):
                         ids.append(atid)
@@ -345,7 +345,7 @@ def ordered_resolved(node, lv, class_methods, defs_index, self_id):
         for kw in call.keywords:
             if kw.arg in _DEFERRED_KWARGS:
                 kv = kw.value
-                if isinstance(kv, (ast.Name, ast.Attribute)) and not isinstance(kv, ast.Call):
+                if isinstance(kv, (ast.Name, ast.Attribute)):
                     ktid = _resolve_func_ref(kv, lv, class_methods, defs_index)
                     if ktid and ktid != self_id and (not ids or ids[-1] != ktid):
                         ids.append(ktid)

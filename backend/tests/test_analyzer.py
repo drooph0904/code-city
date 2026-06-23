@@ -330,7 +330,7 @@ def test_deferred_call_captured_in_call_graph():
 def test_deferred_target_kwarg_captured():
     """threading.Thread(target=fn) pattern: target= kwarg must resolve to an internal function."""
     import ast
-    from app.analyzer.python_ast import ordered_resolved, _base_key
+    from app.analyzer.python_ast import ordered_resolved
 
     src = """
 def worker():
