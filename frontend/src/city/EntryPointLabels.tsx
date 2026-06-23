@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { Text, Billboard } from "@react-three/drei";
 import type { CityGraph, EntryPoint } from "../types/cityGraph";
+import { useCity } from "../store/useCity";
 
 interface Props {
   graph: CityGraph;
@@ -16,11 +17,18 @@ function formatLabel(ep: EntryPoint): string {
 }
 
 /**
- * Render small billboarded labels above each entry-point's host building.
- * Multiple entry points on the same building are stacked vertically.
+ * Render small billboarded labels above the hovered or selected building only.
+ * Selected takes priority over hovered when both differ.
+ * When nothing is hovered or selected, no labels are rendered → clean default.
  */
 export function EntryPointLabels({ graph, buildings }: Props) {
-  // Build a mapping: nodeId → list of entry-points, to handle stacking
+  const selectedId = useCity((s) => s.selectedId);
+  const hoveredId = useCity((s) => s.hoveredId);
+
+  // Active building: selected wins over hovered
+  const activeId = selectedId ?? hoveredId;
+
+  // Build a mapping: nodeId → list of entry-points, for fast lookup
   const byNode = useMemo(() => {
     const map = new Map<string, EntryPoint[]>();
     for (const ep of graph.entryPoints ?? []) {
@@ -40,33 +48,38 @@ export function EntryPointLabels({ graph, buildings }: Props) {
     return m;
   }, [graph.nodes]);
 
-  const elements: React.ReactNode[] = [];
+  // Nothing active → render nothing
+  if (!activeId) return null;
 
-  for (const [nodeId, eps] of byNode) {
-    const pos = buildings.get(nodeId);
-    if (!pos) continue;
-    const buildingH = nodeHeights.get(nodeId) ?? 1;
-    // Start labels above the building top, stacked 0.65 units apart
-    const baseY = buildingH + 0.9;
+  const eps = byNode.get(activeId);
+  if (!eps || eps.length === 0) return null;
 
-    eps.forEach((ep, idx) => {
-      const y = baseY + idx * 0.65;
-      elements.push(
-        <Billboard key={ep.id} position={[pos.x, y, pos.z]} follow={true}>
-          <Text
-            fontSize={0.45}
-            color="#35D0E8"
-            anchorX="center"
-            anchorY="bottom"
-            outlineColor="#0A0C1A"
-            outlineWidth={0.04}
-          >
-            {formatLabel(ep)}
-          </Text>
-        </Billboard>
-      );
-    });
-  }
+  const pos = buildings.get(activeId);
+  if (!pos) return null;
 
-  return <>{elements}</>;
+  const buildingH = nodeHeights.get(activeId) ?? 1;
+  // Start labels above the building top, stacked 0.65 units apart
+  const baseY = buildingH + 0.9;
+
+  return (
+    <>
+      {eps.map((ep, idx) => {
+        const y = baseY + idx * 0.65;
+        return (
+          <Billboard key={ep.id} position={[pos.x, y, pos.z]} follow={true}>
+            <Text
+              fontSize={0.45}
+              color="#35D0E8"
+              anchorX="center"
+              anchorY="bottom"
+              outlineColor="#0A0C1A"
+              outlineWidth={0.04}
+            >
+              {formatLabel(ep)}
+            </Text>
+          </Billboard>
+        );
+      })}
+    </>
+  );
 }

@@ -14,8 +14,8 @@ interface RoadsProps {
 
 const _scratch = new THREE.Vector3(); // reusable scratch — avoids per-frame allocation
 
-// Default (nothing selected) — show only a handful of faint hint roads; no traffic dots
-const MAX_AMBIENT_ROADS = 12;
+// Default (nothing selected) — show top ~20 strongest roads at a readable opacity; no traffic dots
+const MAX_AMBIENT_ROADS = 20;
 // Focused (building selected) — show all edges touching it, bright
 const MAX_TRAFFIC_DOTS = 22; // cap animated dots in focused mode
 const DOT_SPEED = 0.18;      // units/sec along t∈[0,1]
@@ -109,8 +109,8 @@ export function Roads({ graph, positions }: RoadsProps) {
           points={s.points}
           color="#9DB2FF"
           transparent
-          opacity={isFocused ? 0.8 : 0.06}
-          lineWidth={isFocused ? 1.5 : 1}
+          opacity={isFocused ? 0.8 : 0.18}
+          lineWidth={isFocused ? 1.5 : 0.8}
         />
       ))}
 
