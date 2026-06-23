@@ -46,7 +46,7 @@ function resolveColor(node: CityNode, districtColor: string | undefined, mode: C
   }
 }
 
-export function Building({ node, x, z = 0, districtColor, dimmed = false }: { node: CityNode; x: number; z?: number; districtColor?: string; dimmed?: boolean }) {
+export function Building({ node, x, z = 0, districtColor, dimmed = false, strongDim = false }: { node: CityNode; x: number; z?: number; districtColor?: string; dimmed?: boolean; strongDim?: boolean }) {
   const select = useCity((s) => s.select);
   const hover = useCity((s) => s.hover);
   const selected = useCity((s) => s.selectedId === node.id);
@@ -94,7 +94,7 @@ export function Building({ node, x, z = 0, districtColor, dimmed = false }: { no
           roughness={dimmed || deadcodeNonDead ? 1.0 : 0.7}
           metalness={0.05}
           transparent={dimmed || deadcodeNonDead}
-          opacity={dimmed ? 0.25 : deadcodeNonDead ? 0.45 : 1.0}
+          opacity={dimmed ? (strongDim ? 0.12 : 0.25) : deadcodeNonDead ? 0.45 : 1.0}
         />
       </mesh>
 

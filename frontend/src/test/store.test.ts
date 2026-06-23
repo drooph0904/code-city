@@ -15,6 +15,7 @@ beforeEach(() =>
     graph: null, loading: false, error: null, selectedId: null, hoveredId: null,
     layers: { districts: true, routes: true, roads: true, traffic: true },
     colorMode: "district",
+    missionFlowId: null,
   }),
 );
 
@@ -65,5 +66,16 @@ describe("useCity", () => {
     useCity.getState().setColorMode("techdebt");
     useCity.getState().setColorMode("deadcode");
     expect(useCity.getState().colorMode).toBe("deadcode");
+  });
+
+  it("missionFlowId defaults to null", () => {
+    expect(useCity.getState().missionFlowId).toBeNull();
+  });
+
+  it("setMissionFlow() sets and clears missionFlowId", () => {
+    useCity.getState().setMissionFlow("flow-abc");
+    expect(useCity.getState().missionFlowId).toBe("flow-abc");
+    useCity.getState().setMissionFlow(null);
+    expect(useCity.getState().missionFlowId).toBeNull();
   });
 });

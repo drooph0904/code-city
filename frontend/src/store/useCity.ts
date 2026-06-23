@@ -19,11 +19,13 @@ interface CityState {
   hoveredId: string | null;
   layers: LayersState;
   colorMode: ColorMode;
+  missionFlowId: string | null;
   load: (repo: string) => Promise<void>;
   select: (id: string | null) => void;
   hover: (id: string | null) => void;
   toggleLayer: (key: keyof LayersState) => void;
   setColorMode: (mode: ColorMode) => void;
+  setMissionFlow: (id: string | null) => void;
 }
 
 export const useCity = create<CityState>((set) => ({
@@ -34,6 +36,7 @@ export const useCity = create<CityState>((set) => ({
   hoveredId: null,
   layers: { districts: true, routes: true, roads: true, traffic: true },
   colorMode: "district",
+  missionFlowId: null,
   load: async (repo) => {
     set({ loading: true, error: null });
     try {
@@ -49,4 +52,5 @@ export const useCity = create<CityState>((set) => ({
     set((s) => ({ layers: { ...s.layers, [key]: !s.layers[key] } })),
   setColorMode: (mode) =>
     set((s) => ({ colorMode: s.colorMode === mode ? "district" : mode })),
+  setMissionFlow: (id) => set({ missionFlowId: id }),
 }));

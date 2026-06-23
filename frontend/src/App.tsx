@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import Scene from "./city/Scene";
 import { RepoBar } from "./ui/RepoBar";
 import { LayersPanel } from "./ui/LayersPanel";
+import { RouteDock } from "./ui/RouteDock";
 import { useCity } from "./store/useCity";
 
 const DEFAULT_REPO = "/Users/salescode/development/samasocial-learning-assistant";
@@ -16,6 +17,7 @@ export default function App() {
       <Scene />
       <RepoBar defaultRepo={DEFAULT_REPO} />
       <LayersPanel />
+      <RouteDock />
       {stats && (
         <div style={{ position: "absolute", bottom: 16, left: 16, color: "#8790AE",
                       fontFamily: "monospace", fontSize: 12, zIndex: 10 }}>

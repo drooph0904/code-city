@@ -12,6 +12,8 @@ interface RoadsProps {
   positions: Map<string, Pos>;
   showRoads?: boolean;
   showTraffic?: boolean;
+  /** Deduped ordered file-id path from mission flow, or null when not in mission mode. */
+  missionPath?: string[] | null;
 }
 
 const _scratch = new THREE.Vector3(); // reusable scratch — avoids per-frame allocation
@@ -44,7 +46,7 @@ function makeSegment(from: string, to: string, score: number, a: Pos, b: Pos) {
   return { from, to, score, curve, points: curve.getPoints(12) };
 }
 
-export function Roads({ graph, positions, showRoads = true, showTraffic = true }: RoadsProps) {
+export function Roads({ graph, positions, showRoads = true, showTraffic = true, missionPath = null }: RoadsProps) {
   const selectedId = useCity((s) => s.selectedId);
 
   // All valid import edges ranked by endpoint importance (fanIn+fanOut of both endpoints).
@@ -71,6 +73,21 @@ export function Roads({ graph, positions, showRoads = true, showTraffic = true }
       makeSegment(s.from, s.to, s.score, positions.get(s.from)!, positions.get(s.to)!)
     );
   }, [graph, positions]);
+
+  // Mission segments: consecutive pairs along the mission path (path[i] → path[i+1])
+  const missionSegments = useMemo(() => {
+    if (!missionPath || missionPath.length < 2) return null;
+    const segments: ReturnType<typeof makeSegment>[] = [];
+    for (let i = 0; i < missionPath.length - 1; i++) {
+      const from = missionPath[i];
+      const to = missionPath[i + 1];
+      const a = positions.get(from);
+      const b = positions.get(to);
+      if (!a || !b) continue;
+      segments.push(makeSegment(from, to, 0, a, b));
+    }
+    return segments.length > 0 ? segments : null;
+  }, [missionPath, positions]);
 
   // Focused segments: only edges touching selectedId
   const focusedSegments = useMemo(() => {
@@ -110,17 +127,22 @@ export function Roads({ graph, positions, showRoads = true, showTraffic = true }
     return [...selected].sort((a, b) => a - b).map((i) => allSegments[i]);
   }, [allSegments, graph.nodes]);
 
+  // Mission mode overrides selection focus
+  const isMission = missionSegments !== null;
   // Which segments are visible (and which mode)
-  const isFocused = selectedId !== null && focusedSegments !== null;
-  const segments = isFocused ? focusedSegments! : ambientSegments;
+  const isFocused = !isMission && selectedId !== null && focusedSegments !== null;
+  const segments = isMission ? missionSegments! : isFocused ? focusedSegments! : ambientSegments;
 
-  // Traffic dots: only in focused mode, on the visible edges
+  // Traffic dots: in focused mode (normal) or always in mission mode
   const trafficEdges = useMemo(() => {
+    if (isMission) return segments.slice(0, MAX_TRAFFIC_DOTS);
     if (!isFocused) return [];
     return segments.slice(0, MAX_TRAFFIC_DOTS);
-  }, [isFocused, segments]);
+  }, [isMission, isFocused, segments]);
 
-  // Each dot has its own t offset so they're staggered across edges
+  // In mission mode dots travel sequentially through the path: each dot covers one segment
+  // and is offset so the first dot is at segment 0 t=0, advancing monotonically.
+  // In non-mission mode dots are staggered by index (existing behavior).
   const dotOffsets = useMemo(
     () => trafficEdges.map((_, i) => i / Math.max(trafficEdges.length, 1)),
     [trafficEdges],
@@ -133,12 +155,27 @@ export function Roads({ graph, positions, showRoads = true, showTraffic = true }
 
   useFrame(({ clock }) => {
     if (reducedMotion) return;
+    const elapsed = clock.getElapsedTime();
+    const n = trafficEdges.length;
     dotRefs.current.forEach((mesh, i) => {
       if (!mesh) return;
       const edge = trafficEdges[i];
       if (!edge) return;
-      // Advance t, wrapping [0,1]
-      const t = ((dotOffsets[i] + clock.getElapsedTime() * DOT_SPEED) % 1 + 1) % 1;
+      let t: number;
+      if (isMission && n > 0) {
+        // Sequential: one "wave" cycles through all segments over period T.
+        // Each segment occupies 1/n of the cycle. The wave front position in [0,1] is:
+        const period = n / DOT_SPEED;                // seconds for one full sweep
+        const waveFront = (elapsed % period) / period; // 0→1 over the cycle
+        // This segment's window is [i/n, (i+1)/n]
+        const segStart = i / n;
+        const segEnd = (i + 1) / n;
+        // Map waveFront into this segment's local t: 0 before window, 0→1 during, 1 after
+        t = Math.max(0, Math.min(1, (waveFront - segStart) / (segEnd - segStart)));
+      } else {
+        // Non-mission: staggered wrapping (existing behavior)
+        t = ((dotOffsets[i] + elapsed * DOT_SPEED) % 1 + 1) % 1;
+      }
       edge.curve.getPointAt(t, _scratch);
       mesh.position.set(_scratch.x, _scratch.y + 0.06, _scratch.z);
     });
@@ -149,15 +186,15 @@ export function Roads({ graph, positions, showRoads = true, showTraffic = true }
 
   return (
     <group>
-      {/* Road lines: ambient (faint hints) or focused (bright, only connected edges) */}
+      {/* Road lines: ambient (faint hints), focused (bright, connected edges), or mission (bright periwinkle path) */}
       {showRoads && segments.map((s, i) => (
         <Line
           key={i}
           points={s.points}
-          color="#9DB2FF"
+          color={isMission ? "#7B8CDE" : "#9DB2FF"}
           transparent
-          opacity={isFocused ? 0.9 : 0.28}
-          lineWidth={isFocused ? 1.5 : 1.0}
+          opacity={isMission ? 0.9 : isFocused ? 0.9 : 0.28}
+          lineWidth={isMission ? 2.0 : isFocused ? 1.5 : 1.0}
         />
       ))}
 
