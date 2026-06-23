@@ -60,8 +60,8 @@ def _entry_kind(raw_kind: str):
     return None
 
 
-_FLOW_MAX_FILES = 8   # cap path length
-_FLOW_MAX_NODES = 64  # cap BFS expansion to avoid infinite loops
+_FLOW_MAX_FILES = 8   # cap distinct-file path length after dedup
+_FLOW_MAX_NODES = 40  # BFS exploration budget (function-node visits)
 
 
 def _humanize(name: str) -> str:
@@ -79,11 +79,15 @@ def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
     """BFS-trace call graph from each entry point to produce an ordered file path.
 
     For each entry point:
-      - Walk ordered_call_ids transitively (BFS, cap at _FLOW_MAX_NODES).
+      - Walk ordered_call_ids transitively (BFS, cap at _FLOW_MAX_NODES function-node visits).
+        visited_nodes is keyed by function node-id to prevent infinite loops.
       - Map each visited function node → its file id (split on first '::').
-      - Deduplicate consecutive repeated file ids.
       - Keep only file_ids in the non-test set.
       - Prepend the entry point's own file as the first hop.
+      - FULL dedup: record files in first-visit order; skip any file already seen
+        (seen_files set). This eliminates all repeats (not just consecutive),
+        so deeper pipeline stages fill the remaining slots.
+      - Cap to _FLOW_MAX_FILES DISTINCT files after dedup.
       - Emit a Flow only if the path spans >= 2 distinct files.
       - Populate description (entry node's entry_desc/desc) and steps (per-file
         representative function node info, aligned 1:1 with path).
@@ -94,10 +98,12 @@ def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
         ep_label = ep["label"]
         ep_file = ep["node"]  # file id of the entry point
 
-        # BFS
+        # BFS — visited_nodes prevents revisiting function nodes (no infinite loops)
         visited_nodes: set[str] = set()
         queue = [ep_id]
+        # ordered_files: distinct files in first-visit order (full dedup)
         ordered_files: list[str] = []
+        seen_files: set[str] = set()
         # Track first function node seen per file for step labels/descs
         first_node_for_file: dict[str, dict] = {}
 
@@ -105,6 +111,7 @@ def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
         ep_node = raw_by_id.get(ep_id)
         if ep_file in file_ids:
             ordered_files.append(ep_file)
+            seen_files.add(ep_file)
             if ep_node is not None:
                 first_node_for_file[ep_file] = ep_node
 
@@ -123,18 +130,18 @@ def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
                     continue
                 # Map to file
                 callee_file = callee_id.split("::", 1)[0]
-                if callee_file in file_ids:
-                    # Dedupe consecutive
-                    if not ordered_files or ordered_files[-1] != callee_file:
-                        ordered_files.append(callee_file)
-                        # Record first node for this file
-                        callee_node = raw_by_id.get(callee_id)
-                        if callee_node is not None and callee_file not in first_node_for_file:
-                            first_node_for_file[callee_file] = callee_node
-                    if len(ordered_files) >= _FLOW_MAX_FILES:
-                        queue = []
-                        break
+                if callee_file in file_ids and callee_file not in seen_files:
+                    # First visit to this file — record it
+                    ordered_files.append(callee_file)
+                    seen_files.add(callee_file)
+                    callee_node = raw_by_id.get(callee_id)
+                    if callee_node is not None:
+                        first_node_for_file[callee_file] = callee_node
+                # Always enqueue for deeper traversal (dedup on visit above)
                 queue.append(callee_id)
+
+        # Cap to _FLOW_MAX_FILES distinct files
+        ordered_files = ordered_files[:_FLOW_MAX_FILES]
 
         if len(ordered_files) >= 2:
             # Build description from entry node
