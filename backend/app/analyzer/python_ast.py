@@ -4,6 +4,7 @@
 Two passes: (1) index every class/method globally; (2) build function nodes,
 resolving calls — including `var = Class(); var.method()` and `self.x = Class()`
 delegation — so the call tree is accurate enough to walk like a pipeline.
+Uses Jedi for cross-file type-inferred call resolution (with naive AST fallback).
 Emits files (city), nodes (functions w/ code, libs, resolved ordered calls,
 return expression), and entry points (with descriptions).
 """
@@ -13,6 +14,12 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+
+try:
+    import jedi
+    _JEDI_AVAILABLE = True
+except ImportError:
+    _JEDI_AVAILABLE = False
 
 ROUTE_HINTS = ("route", "get", "post", "put", "delete", "patch", "command",
                "websocket", "task", "callback")
@@ -314,6 +321,7 @@ def _resolve_func_ref(f, lv, class_methods, defs_index):
 
 
 def ordered_resolved(node, lv, class_methods, defs_index, self_id):
+    """Naive AST-based call resolver. Used as per-call fallback when Jedi is unavailable or errors."""
     calls = []
     for n in ast.walk(node):
         if isinstance(n, ast.Call):
@@ -352,6 +360,137 @@ def ordered_resolved(node, lv, class_methods, defs_index, self_id):
     return ids
 
 
+def _jedi_query_pos(func_node):
+    """Return (line, col) to query for the called name in a Call's func AST node.
+
+    - ast.Attribute (obj.method) → query at the attribute name end position
+    - ast.Name (bare function) → query at name start
+    - ast.Call (chained calls, e.g. factory()(args)) → recurse on inner func
+    """
+    if isinstance(func_node, ast.Attribute):
+        # end_lineno/end_col_offset point past the last char of the attr name;
+        # back up 1 col to land on the last char of the identifier.
+        return (getattr(func_node, "end_lineno", func_node.lineno),
+                max(0, getattr(func_node, "end_col_offset", func_node.col_offset) - 1))
+    if isinstance(func_node, ast.Name):
+        return (func_node.lineno, func_node.col_offset)
+    if isinstance(func_node, ast.Call):
+        return _jedi_query_pos(func_node.func)
+    # Subscript, lambda, etc. — no useful position
+    return None
+
+
+def _is_in_repo(path_obj, repo_root):
+    """True if path_obj is inside repo_root and NOT inside a venv/site-packages."""
+    try:
+        rel = path_obj.relative_to(repo_root)
+        parts = rel.parts
+        return not any(p in (".venv", "venv", "site-packages", "typeshed", "__pypackages__")
+                       or p.startswith("python3") for p in parts)
+    except ValueError:
+        return False
+
+
+def jedi_resolved(file_abs, rel, func_ast_node, script, by_loc, repo_root,
+                  self_id, lv, class_methods, defs_index):
+    """Resolve ordered call ids for *func_ast_node* using Jedi goto().
+
+    For each ast.Call in the function body (in source order):
+      1. Compute the query position from the call's func node.
+      2. Call script.goto(line, col, follow_imports=True).
+      3. Filter to definitions whose module_path is inside repo_root (not venv).
+      4. Look up by_loc[(rel_def, d.line)] → node_id.
+      5. Fall back to naive ordered_resolved for that call on Jedi error.
+
+    Deferred-call positional args and target=/func= kwargs are also resolved
+    (by querying their positions via Jedi, with naive fallback).
+    """
+    calls = []
+    for n in ast.walk(func_ast_node):
+        if isinstance(n, ast.Call):
+            calls.append((getattr(n, "lineno", 0), getattr(n, "col_offset", 0), n))
+    calls.sort(key=lambda x: (x[0], x[1]))
+
+    ids = []
+
+    def _append(tid):
+        if tid and tid != self_id and (not ids or ids[-1] != tid):
+            ids.append(tid)
+
+    def _jedi_lookup(line, col):
+        """Query Jedi goto at (line, col) and return first in-repo node_id or None."""
+        try:
+            defs = script.goto(line, col + 1, follow_imports=True)
+            for d in defs:
+                if d.module_path is None:
+                    continue
+                mp = Path(d.module_path)
+                if not _is_in_repo(mp, repo_root):
+                    continue
+                try:
+                    rel_def = mp.relative_to(repo_root).as_posix()
+                except ValueError:
+                    continue
+                nid = by_loc.get((rel_def, d.line))
+                if nid:
+                    return nid
+        except Exception:
+            pass
+        return None
+
+    def _naive_call_tid(call_node):
+        """Single-call naive resolve (for fallback)."""
+        return _resolve_func_ref(call_node.func, lv, class_methods, defs_index)
+
+    for _, _, call in calls:
+        f = call.func
+        pos = _jedi_query_pos(f)
+        if pos is not None:
+            nid = _jedi_lookup(pos[0], pos[1])
+            if nid:
+                _append(nid)
+            else:
+                # Jedi returned nothing or no in-repo hit — fall back to naive for this call
+                _append(_naive_call_tid(call))
+        else:
+            _append(_naive_call_tid(call))
+
+        # --- deferred/scheduler call: inspect positional args for func references ---
+        is_deferred = False
+        if isinstance(f, ast.Attribute) and f.attr in _DEFERRED_ATTRS:
+            is_deferred = True
+        elif isinstance(f, ast.Name) and f.id in _DEFERRED_ATTRS:
+            is_deferred = True
+
+        if is_deferred:
+            for arg in call.args:
+                if isinstance(arg, (ast.Name, ast.Attribute)):
+                    apos = _jedi_query_pos(arg) if isinstance(arg, ast.Attribute) else (
+                        (arg.lineno, arg.col_offset) if isinstance(arg, ast.Name) else None)
+                    if apos:
+                        anid = _jedi_lookup(apos[0], apos[1])
+                        if anid:
+                            _append(anid)
+                        else:
+                            _append(_resolve_func_ref(arg, lv, class_methods, defs_index))
+                    else:
+                        _append(_resolve_func_ref(arg, lv, class_methods, defs_index))
+
+        # --- target=/func= kwargs for threading.Thread, Process, partial, etc. ---
+        for kw in call.keywords:
+            if kw.arg in _DEFERRED_KWARGS:
+                kv = kw.value
+                if isinstance(kv, (ast.Name, ast.Attribute)):
+                    kpos = (kv.lineno, kv.col_offset)
+                    knid = _jedi_lookup(kpos[0], kpos[1])
+                    if knid:
+                        _append(knid)
+                    else:
+                        _append(_resolve_func_ref(kv, lv, class_methods, defs_index))
+
+    return ids
+
+
 def git_churn(repo):
     churn = {}
     try:
@@ -368,6 +507,9 @@ def git_churn(repo):
 
 
 def analyze(repo):
+    import time
+    _t0 = time.time()
+
     repo = repo.resolve()
     churn = git_churn(repo)
     py_files = [p for p in repo.rglob("*.py")
@@ -375,6 +517,8 @@ def analyze(repo):
                                     "__pycache__", "build", "dist")
                            or part.startswith(".") for part in p.relative_to(repo).parts)]
     parsed = []
+    # Also store abs path alongside each entry for Jedi
+    parsed_paths = []
     for path in sorted(py_files):
         rel = path.relative_to(repo).as_posix()
         try:
@@ -384,6 +528,7 @@ def analyze(repo):
             continue
         pkg = str(Path(rel).parent) if str(Path(rel).parent) != "." else "(root)"
         parsed.append((rel, src, tree, pkg, "test" in rel.lower()))
+        parsed_paths.append(path)
 
     # PASS 1 — global indexes
     defs_index, class_methods, class_self = {}, {}, {}
@@ -421,9 +566,36 @@ def analyze(repo):
                                         sa["self." + t.attr] = cls
                 class_self[node.name] = sa
 
+    # Build by_loc: (rel_path_posix, lineno) -> node_id for every function/method
+    # This maps Jedi definition locations back to our internal node ids.
+    by_loc = {}
+    for rel, src, tree, pkg, is_test in parsed:
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                by_loc[(rel, node.lineno)] = f"{rel}::{node.name}"
+            elif isinstance(node, ast.ClassDef):
+                for mm in node.body:
+                    if isinstance(mm, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        by_loc[(rel, mm.lineno)] = f"{rel}::{node.name}.{mm.name}"
+
+    # Build Jedi project + per-file Script cache (one project, one script per file)
+    jedi_scripts = {}  # abs_path -> jedi.Script
+    _jedi_proj = None
+    if _JEDI_AVAILABLE:
+        try:
+            _jedi_proj = jedi.Project(str(repo))
+            for path, (rel, src, tree, pkg, is_test) in zip(parsed_paths, parsed):
+                try:
+                    jedi_scripts[str(path)] = jedi.Script(
+                        code=src, path=str(path), project=_jedi_proj)
+                except Exception:
+                    pass
+        except Exception:
+            _jedi_proj = None
+
     # PASS 2 — build nodes
     file_records, nodes = [], []
-    for rel, src, tree, pkg, is_test in parsed:
+    for (rel, src, tree, pkg, is_test), path in zip(parsed, parsed_paths):
         alias, fromimp = {}, {}
         for nd in ast.walk(tree):
             if isinstance(nd, ast.Import):
@@ -439,6 +611,7 @@ def analyze(repo):
         router_prefixes = _scan_router_prefixes(tree)
         loc = len([l for l in src.splitlines() if l.strip()])
         funcs, classes, imports = [], [], set()
+        _script = jedi_scripts.get(str(path))
 
         def make_fn(node, qual, owner=None):
             decos = decorator_names(node)
@@ -462,6 +635,13 @@ def analyze(repo):
             if owner and owner in class_self:
                 lv = {**class_self[owner], **lv}
             route_label = _extract_route_label(node, router_prefixes) if has_route else None
+            # Use Jedi resolver when available, fall back to naive per-call
+            if _script is not None:
+                call_ids = jedi_resolved(
+                    str(path), rel, node, _script, by_loc, repo,
+                    fid, lv, class_methods, defs_index)
+            else:
+                call_ids = ordered_resolved(node, lv, class_methods, defs_index, fid)
             rec = {"id": fid, "name": qual, "file": rel, "package": pkg, "code": code,
                    "line": node.lineno, "is_test": is_test,
                    "loc": (node.end_lineno or node.lineno) - node.lineno + 1,
@@ -469,7 +649,7 @@ def analyze(repo):
                    "doc": doc1, "full_doc": full_doc,
                    "transform": transform_label(node.name, returns, doc1),
                    "ret_expr": return_expr(node),
-                   "ordered_call_ids": ordered_resolved(node, lv, class_methods, defs_index, fid),
+                   "ordered_call_ids": call_ids,
                    "libs": external_calls(node, alias, fromimp), "entry_kind": ek,
                    "route": route_label}
             return rec
@@ -530,13 +710,15 @@ def analyze(repo):
             n["entry_kind"] = "uncalled"
         n["is_entry"] = n["entry_kind"] is not None
 
+    _elapsed = time.time() - _t0
     return {
         "repo": repo.name, "files": file_records, "nodes": nodes,
         "import_edges": import_edges, "flow_edges": flow_edges,
         "entry_points": [n["id"] for n in nodes if n["is_entry"] and not n["is_test"]],
         "stats": {"files": len(file_records), "functions": len(nodes),
                   "edges": len(flow_edges), "loc": sum(f["loc"] for f in file_records),
-                  "entries": sum(1 for n in nodes if n["is_entry"] and not n["is_test"])},
+                  "entries": sum(1 for n in nodes if n["is_entry"] and not n["is_test"]),
+                  "analyze_seconds": round(_elapsed, 2)},
     }
 
 

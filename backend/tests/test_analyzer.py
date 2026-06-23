@@ -348,3 +348,54 @@ def launch():
     assert "mymodule.py::worker" in ids, (
         f"Expected worker resolved via target= kwarg, got: {ids}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Part 5: Jedi cross-file type-inferred call resolution (M1c)
+# ---------------------------------------------------------------------------
+
+def test_jedi_resolves_cross_file_typed_method_calls():
+    """typed_service.py::build_widget calls w.build() / w.render() on a Widget instance.
+
+    Jedi follows the type of 'w' (Widget from models.py) and resolves each
+    method call to the correct cross-file node id — something naive name-matching
+    could only do by coincidence (names are unique here but Jedi also handles
+    shadowing, return-type inference, etc.).
+    """
+    raw = analyze(FIXTURE)
+    by_id = {n["id"]: n for n in raw["nodes"]}
+
+    service_node = by_id.get("typed_service.py::build_widget")
+    assert service_node is not None, "typed_service.py::build_widget not found in nodes"
+
+    ordered = service_node.get("ordered_call_ids", [])
+    # Jedi should resolve Widget() -> models.py::Widget (constructor)
+    assert "models.py::Widget" in ordered, (
+        f"Expected models.py::Widget (ctor) in ordered_call_ids, got: {ordered}"
+    )
+    # Jedi should resolve w.build() -> models.py::Widget.build (type-inferred cross-file)
+    assert "models.py::Widget.build" in ordered, (
+        f"Expected models.py::Widget.build in ordered_call_ids, got: {ordered}"
+    )
+    # Jedi should resolve w.render() -> models.py::Widget.render
+    assert "models.py::Widget.render" in ordered, (
+        f"Expected models.py::Widget.render in ordered_call_ids, got: {ordered}"
+    )
+    # Jedi should resolve connect() -> db.py::connect (cross-file import)
+    assert "db.py::connect" in ordered, (
+        f"Expected db.py::connect in ordered_call_ids, got: {ordered}"
+    )
+    # Order: Widget ctor, then build, then render, then connect
+    idx = {v: ordered.index(v) for v in ordered}
+    assert idx["models.py::Widget"] < idx["models.py::Widget.build"] < idx["models.py::Widget.render"], (
+        f"Call order unexpected: {ordered}"
+    )
+
+    # Also verify flow_edges include the method calls
+    flow_pairs = {(e["source"], e["target"]) for e in raw.get("flow_edges", [])}
+    assert ("typed_service.py::build_widget", "models.py::Widget.build") in flow_pairs, (
+        f"flow_edge typed_service.py::build_widget -> models.py::Widget.build missing"
+    )
+    assert ("typed_service.py::build_widget", "models.py::Widget.render") in flow_pairs, (
+        f"flow_edge typed_service.py::build_widget -> models.py::Widget.render missing"
+    )
