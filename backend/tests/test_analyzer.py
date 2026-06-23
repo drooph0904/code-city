@@ -95,3 +95,133 @@ def test_uncalled_is_not_entry_point_and_is_dead():
     assert helpers["dead"] is True
     assert all("helpers.py" not in ep["node"] for ep in g["entryPoints"])
     assert any(ep["kind"] == "main" for ep in g["entryPoints"])  # real main() still present
+
+
+# ---------------------------------------------------------------------------
+# Part 1: Route label extraction
+# ---------------------------------------------------------------------------
+
+def test_route_label_extracted_for_http_decorators():
+    """Route-decorated functions get a 'route' field with METHOD /path."""
+    raw = analyze(FIXTURE)
+    by_id = {n["id"]: n for n in raw["nodes"]}
+    # router.py defines @router.get("/users") with prefix="/api"
+    list_users = next(
+        (n for n in raw["nodes"] if "router.py" in n["id"] and "list_users" in n["id"]),
+        None,
+    )
+    assert list_users is not None, "list_users node not found in raw nodes"
+    assert list_users.get("route") == "GET /api/users", (
+        f"Expected 'GET /api/users', got {list_users.get('route')!r}"
+    )
+
+
+def test_route_label_post_method():
+    """POST route decorator produces correct label."""
+    raw = analyze(FIXTURE)
+    create_user = next(
+        (n for n in raw["nodes"] if "router.py" in n["id"] and "create_user" in n["id"]),
+        None,
+    )
+    assert create_user is not None
+    assert create_user.get("route") == "POST /api/users"
+
+
+def test_non_route_function_has_no_route_label():
+    """Functions without route decorators have no route label (None or absent)."""
+    raw = analyze(FIXTURE)
+    get_users = next(
+        (n for n in raw["nodes"] if "api.py" in n["id"] and "get_users" in n["id"]),
+        None,
+    )
+    assert get_users is not None
+    assert not get_users.get("route"), "non-route function should have no route label"
+
+
+def test_entry_point_label_uses_route_string():
+    """City graph entry point label for route entries uses 'METHOD /path' format."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    route_eps = [ep for ep in g["entryPoints"] if ep["kind"] == "route"]
+    assert route_eps, "No route entry points found"
+    labels = {ep["label"] for ep in route_eps}
+    assert "GET /api/users" in labels or "POST /api/users" in labels, (
+        f"Expected route label in entry points, got {labels}"
+    )
+
+
+def test_prefix_resolution_no_prefix():
+    """Decorators on app (no prefix) use path as-is."""
+    from app.analyzer.python_ast import _extract_route_label, _scan_router_prefixes
+    import ast
+    src = """
+app = None
+
+@app.post("/health")
+def health():
+    pass
+"""
+    tree = ast.parse(src)
+    prefixes = _scan_router_prefixes(tree)
+    fn = tree.body[1]  # health function
+    label = _extract_route_label(fn, prefixes)
+    assert label == "POST /health"
+
+
+# ---------------------------------------------------------------------------
+# Part 2: Flow tracing
+# ---------------------------------------------------------------------------
+
+def test_flows_exist_in_city_graph():
+    """Flows are computed and non-empty for the mini_repo."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    CityGraph.model_validate(g)  # ensure schema compliance
+    assert g["flows"], "Expected at least one flow"
+
+
+def test_flows_span_multiple_files():
+    """At least one flow path traverses >= 2 distinct file ids."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    multi_file_flows = [f for f in g["flows"] if len(f["path"]) >= 2]
+    assert multi_file_flows, (
+        f"No multi-file flows found. Flows: {g['flows']}"
+    )
+
+
+def test_flow_main_traverses_api_and_db():
+    """The main() flow path should include main.py → api.py → db.py (in that order)."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    # find the flow whose entry point is main()
+    main_flow = next(
+        (f for f in g["flows"] if "main.py" in f["entryPoint"]),
+        None,
+    )
+    assert main_flow is not None, f"No main flow found. Flows: {g['flows']}"
+    path = main_flow["path"]
+    assert len(path) >= 2, f"main flow path too short: {path}"
+    # main.py should be first
+    assert any("main.py" in p for p in path), f"main.py not in path: {path}"
+    # api.py and db.py should appear downstream
+    assert any("api.py" in p for p in path), f"api.py not in path: {path}"
+    assert any("db.py" in p for p in path), f"db.py not in path: {path}"
+    # Ordering: main.py before api.py before db.py
+    idxs = {name: next(i for i, p in enumerate(path) if name in p)
+             for name in ("main.py", "api.py", "db.py")}
+    assert idxs["main.py"] < idxs["api.py"] < idxs["db.py"], (
+        f"Unexpected order: {path}"
+    )
+
+
+def test_flow_path_contains_only_non_test_files():
+    """Flow paths must only include non-test file ids."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    test_file_ids = {f["id"] for f in raw["files"] if f.get("is_test")}
+    for flow in g["flows"]:
+        for fid in flow["path"]:
+            assert fid not in test_file_ids, (
+                f"Test file {fid!r} found in flow path for {flow['name']!r}"
+            )

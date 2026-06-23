@@ -60,6 +60,70 @@ def _entry_kind(raw_kind: str):
     return None
 
 
+_FLOW_MAX_FILES = 8   # cap path length
+_FLOW_MAX_NODES = 64  # cap BFS expansion to avoid infinite loops
+
+
+def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
+    """BFS-trace call graph from each entry point to produce an ordered file path.
+
+    For each entry point:
+      - Walk ordered_call_ids transitively (BFS, cap at _FLOW_MAX_NODES).
+      - Map each visited function node → its file id (split on first '::').
+      - Deduplicate consecutive repeated file ids.
+      - Keep only file_ids in the non-test set.
+      - Prepend the entry point's own file as the first hop.
+      - Emit a Flow only if the path spans >= 2 distinct files.
+    """
+    flows = []
+    for ep in entry_points:
+        ep_id = ep["id"]
+        ep_label = ep["label"]
+        ep_file = ep["node"]  # file id of the entry point
+
+        # BFS
+        visited_nodes: set[str] = set()
+        queue = [ep_id]
+        ordered_files: list[str] = []
+
+        # Add entry file first
+        if ep_file in file_ids:
+            ordered_files.append(ep_file)
+
+        node_count = 0
+        while queue and node_count < _FLOW_MAX_NODES:
+            nid = queue.pop(0)
+            if nid in visited_nodes:
+                continue
+            visited_nodes.add(nid)
+            node_count += 1
+            n = raw_by_id.get(nid)
+            if n is None:
+                continue
+            for callee_id in n.get("ordered_call_ids", []):
+                if callee_id in visited_nodes:
+                    continue
+                # Map to file
+                callee_file = callee_id.split("::", 1)[0]
+                if callee_file in file_ids:
+                    # Dedupe consecutive
+                    if not ordered_files or ordered_files[-1] != callee_file:
+                        ordered_files.append(callee_file)
+                    if len(ordered_files) >= _FLOW_MAX_FILES:
+                        queue = []
+                        break
+                queue.append(callee_id)
+
+        if len(ordered_files) >= 2:
+            flows.append({
+                "id": ep_id,
+                "name": ep_label,
+                "entryPoint": ep_id,
+                "path": ordered_files,
+            })
+    return flows
+
+
 def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
     files = [f for f in raw["files"] if not f.get("is_test")]
     file_ids = {f["id"] for f in files}
@@ -90,8 +154,13 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
         kind = _entry_kind(n.get("entry_kind", ""))
         if kind is None:
             continue
+        # For route entries use route label (e.g. "POST /api/chat") if available
+        if kind == "route" and n.get("route"):
+            label = n["route"]
+        else:
+            label = n.get("name", nid.split("::")[-1])
         entry_points.append({
-            "id": nid, "label": n.get("name", nid.split("::")[-1]),
+            "id": nid, "label": label,
             "kind": kind, "node": f_id,
         })
 
@@ -163,10 +232,16 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
             "members": district_members[did], "color": CATEGORY_COLOR[dcat],
         })
 
+    # ---------------------------------------------------------------------------
+    # Compute flows: for each entry point, BFS-trace ordered_call_ids to get
+    # the sequence of file-ids the request flows through.
+    # ---------------------------------------------------------------------------
+    flows = _compute_flows(entry_points, raw_by_id, file_ids)
+
     graph = {
         "repo": label, "generatedAt": generated_at, "languages": ["python"],
         "nodes": nodes, "edges": edges, "districts": districts,
-        "entryPoints": entry_points, "flows": [],
+        "entryPoints": entry_points, "flows": flows,
         "stats": {
             "files": len(nodes), "functions": len([n for n in raw["nodes"] if n["file"] in file_ids]),
             "edges": len(edges), "loc": sum(n["loc"] for n in nodes),

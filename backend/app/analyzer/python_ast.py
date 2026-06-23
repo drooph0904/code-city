@@ -115,6 +115,84 @@ def decorator_names(node):
     return out
 
 
+_HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options", "websocket"}
+
+
+def _extract_route_label(fn_node, router_prefixes: dict) -> str | None:
+    """Return 'METHOD /full/path' for a route-decorated function, or None.
+
+    Handles patterns like:
+      @app.post("/path")        → "POST /path"
+      @router.get("/items")     → "GET /prefix/items"  (if router has a prefix)
+      @app.route("/x")          → None (generic 'route', no HTTP method)
+    Skips gracefully on dynamic/missing args.
+    """
+    for d in getattr(fn_node, "decorator_list", []):
+        # We only handle Call decorators: @something(...)
+        if not isinstance(d, ast.Call):
+            continue
+        func = d.func
+        # Must be an attribute call: @obj.method(...)
+        if not isinstance(func, ast.Attribute):
+            continue
+        method_name = func.attr.lower()
+        if method_name not in _HTTP_METHODS:
+            continue
+        # Extract the path: first positional string-literal arg
+        path = None
+        if d.args:
+            first = d.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                path = first.value
+        if path is None:
+            # Try keyword arg 'path'
+            for kw in d.keywords:
+                if kw.arg == "path" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    path = kw.value.value
+                    break
+        if path is None:
+            continue  # can't extract path
+        # Resolve router prefix
+        obj = func.value
+        var_name = obj.id if isinstance(obj, ast.Name) else None
+        prefix = router_prefixes.get(var_name, "") if var_name else ""
+        full_path = (prefix.rstrip("/") + "/" + path.lstrip("/")).rstrip("/") or "/"
+        if path == "/" or not prefix:
+            full_path = prefix.rstrip("/") + path if prefix else path
+        return f"{method_name.upper()} {full_path}"
+    return None
+
+
+def _scan_router_prefixes(tree) -> dict:
+    """Scan module-level assignments for APIRouter(prefix=...) and return var→prefix map."""
+    prefixes = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        if not isinstance(node.value, ast.Call):
+            continue
+        call = node.value
+        # Match: varname = APIRouter(...) or varname = FastAPI(...) etc.
+        func = call.func
+        fname = None
+        if isinstance(func, ast.Name):
+            fname = func.id
+        elif isinstance(func, ast.Attribute):
+            fname = func.attr
+        if fname not in ("APIRouter", "Router", "Blueprint"):
+            continue
+        # Extract prefix keyword
+        prefix = ""
+        for kw in call.keywords:
+            if kw.arg == "prefix" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                prefix = kw.value.value
+                break
+        for t in node.targets:
+            if isinstance(t, ast.Name):
+                prefixes[t.id] = prefix
+    return prefixes
+
+
 def is_main_guard(test):
     return (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
             and test.left.id == "__name__")
@@ -318,6 +396,7 @@ def analyze(repo):
         for node in tree.body:
             if isinstance(node, ast.If) and is_main_guard(node.test):
                 in_main |= call_names(node)
+        router_prefixes = _scan_router_prefixes(tree)
         loc = len([l for l in src.splitlines() if l.strip()])
         funcs, classes, imports = [], [], set()
 
@@ -342,6 +421,7 @@ def analyze(repo):
             lv = local_var_types(node, fromimp, class_methods)
             if owner and owner in class_self:
                 lv = {**class_self[owner], **lv}
+            route_label = _extract_route_label(node, router_prefixes) if has_route else None
             rec = {"id": fid, "name": qual, "file": rel, "package": pkg, "code": code,
                    "line": node.lineno, "is_test": is_test,
                    "loc": (node.end_lineno or node.lineno) - node.lineno + 1,
@@ -350,7 +430,8 @@ def analyze(repo):
                    "transform": transform_label(node.name, returns, doc1),
                    "ret_expr": return_expr(node),
                    "ordered_call_ids": ordered_resolved(node, lv, class_methods, defs_index, fid),
-                   "libs": external_calls(node, alias, fromimp), "entry_kind": ek}
+                   "libs": external_calls(node, alias, fromimp), "entry_kind": ek,
+                   "route": route_label}
             return rec
 
         for node in tree.body:
