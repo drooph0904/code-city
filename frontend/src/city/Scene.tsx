@@ -13,6 +13,7 @@ import { layoutCity } from "./layout";
 export default function Scene() {
   const graph = useCity((s) => s.graph);
   const selectedId = useCity((s) => s.selectedId);
+  const layers = useCity((s) => s.layers);
   const layout = useMemo(() => (graph ? layoutCity(graph) : null), [graph]);
 
   // Connected set: the selected building + all its direct import neighbors.
@@ -81,11 +82,11 @@ export default function Scene() {
 
       {/* Road network (import edges) — rendered behind buildings */}
       {layout && graph && (
-        <Roads graph={graph} positions={layout.buildings} />
+        <Roads graph={graph} positions={layout.buildings} showRoads={layers.roads} showTraffic={layers.traffic} />
       )}
 
       {/* District faint footprint discs + labels */}
-      {layout?.districts.map((d) => (
+      {layers.districts && layout?.districts.map((d) => (
         <DistrictZone key={d.id} d={d} />
       ))}
 
@@ -100,7 +101,7 @@ export default function Scene() {
       })}
 
       {/* Entry-point / route labels floating above their buildings */}
-      {layout && graph && (
+      {layers.routes && layout && graph && (
         <EntryPointLabels graph={graph} buildings={layout.buildings} />
       )}
 

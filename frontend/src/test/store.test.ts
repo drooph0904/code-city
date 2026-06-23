@@ -10,7 +10,13 @@ vi.mock("../api/client", () => ({
 
 import { useCity } from "../store/useCity";
 
-beforeEach(() => useCity.setState({ graph: null, loading: false, error: null, selectedId: null, hoveredId: null }));
+beforeEach(() =>
+  useCity.setState({
+    graph: null, loading: false, error: null, selectedId: null, hoveredId: null,
+    layers: { districts: true, routes: true, roads: true, traffic: true },
+    colorMode: "district",
+  }),
+);
 
 describe("useCity", () => {
   it("load() populates the graph", async () => {
@@ -40,5 +46,24 @@ describe("useCity", () => {
     expect(useCity.getState().hoveredId).toBe("api/server.py");
     useCity.getState().hover(null);
     expect(useCity.getState().hoveredId).toBeNull();
+  });
+
+  it("toggleLayer() flips a layer boolean", () => {
+    expect(useCity.getState().layers.roads).toBe(true);
+    useCity.getState().toggleLayer("roads");
+    expect(useCity.getState().layers.roads).toBe(false);
+    useCity.getState().toggleLayer("roads");
+    expect(useCity.getState().layers.roads).toBe(true);
+  });
+
+  it("setColorMode() switches mode and toggles back to district on repeat", () => {
+    expect(useCity.getState().colorMode).toBe("district");
+    useCity.getState().setColorMode("churn");
+    expect(useCity.getState().colorMode).toBe("churn");
+    useCity.getState().setColorMode("churn");
+    expect(useCity.getState().colorMode).toBe("district");
+    useCity.getState().setColorMode("techdebt");
+    useCity.getState().setColorMode("deadcode");
+    expect(useCity.getState().colorMode).toBe("deadcode");
   });
 });

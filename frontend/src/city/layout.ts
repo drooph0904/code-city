@@ -40,9 +40,63 @@ function hashStr2(s: string): number {
   return hashStr(s + "\x01");
 }
 
-// Max jitter per axis as a fraction of CELL — stays within cell.
-// Reduced from 0.28 to 0.14 so clusters sit neater and tighter.
-const JITTER = 0.14;
+// Nth hash (index-suffixed) for retry candidates
+function hashStrN(s: string, n: number): number {
+  return hashStr(s + "\x02" + n);
+}
+
+// Minimum inter-building distance (footprint = 0.8, so 1.0 gives clear gap)
+const MIN_DIST = 1.0;
+// Organic scatter: buildings placed in a disc of this radius multiplier × sqrt(count)
+// Generous enough that rejection sampling resolves quickly even for large districts.
+const SCATTER_FACTOR = 1.05;
+
+/**
+ * Deterministically scatter `count` buildings within a disc of radius `plotR`
+ * centred at (cx, cz).  Uses rejection sampling (hash-perturbed candidates per
+ * building) to enforce MIN_DIST between all placed buildings — no Math.random.
+ * Returns an array of {x,z} in world space, ordered matching `members`.
+ */
+function scatterBuildings(
+  ids: string[],
+  cx: number,
+  cz: number,
+  plotR: number,
+): Array<{ x: number; z: number }> {
+  const placed: Array<{ x: number; z: number }> = [];
+
+  for (let bi = 0; bi < ids.length; bi++) {
+    const id = ids[bi];
+    let px = cx, pz = cz;
+    let found = false;
+    // Try up to 64 hash-perturbed candidates for this building
+    for (let attempt = 0; attempt < 64; attempt++) {
+      // Two independent hashes per attempt
+      const h1 = hashStr(id + "\xA0" + attempt);
+      const h2 = hashStr2(id + "\xA0" + attempt);
+      // Uniform disc sampling: angle + sqrt-radius to avoid centre clustering
+      const angle = h1 * 2 * Math.PI;
+      const r = Math.sqrt(h2) * plotR;
+      const cx2 = cx + Math.cos(angle) * r;
+      const cz2 = cz + Math.sin(angle) * r;
+      // Check min distance against already-placed buildings
+      let tooClose = false;
+      for (const p of placed) {
+        if (Math.hypot(p.x - cx2, p.z - cz2) < MIN_DIST) { tooClose = true; break; }
+      }
+      if (!tooClose) { px = cx2; pz = cz2; found = true; break; }
+    }
+    // Fallback (extremely dense district): place on expanding spiral shell
+    if (!found) {
+      const angle = hashStrN(id, 0) * 2 * Math.PI;
+      const r = plotR * (1 + bi * 0.05);
+      px = cx + Math.cos(angle) * r;
+      pz = cz + Math.sin(angle) * r;
+    }
+    placed.push({ x: px, z: pz });
+  }
+  return placed;
+}
 
 export function layoutCity(graph: CityGraph): CityLayout {
   const files = (graph.nodes ?? []).filter((n) => n.kind === "file");
@@ -57,35 +111,29 @@ export function layoutCity(graph: CityGraph): CityLayout {
   const buildings = new Map<string, { x: number; z: number }>();
   const districts: CityLayout["districts"] = [];
 
+  // Compute scatter plot radius for each district (based on count)
+  // Using SCATTER_FACTOR * sqrt(count) * CELL/2 gives a disc that comfortably
+  // fits `count` buildings at MIN_DIST spacing.
+  function plotRadius(count: number): number {
+    return Math.max(CELL, SCATTER_FACTOR * Math.sqrt(count) * CELL);
+  }
+
   const maxPlot = ids.length ? Math.max(
-    ...ids.map((did) => {
-      const m = groups.get(did)!;
-      const c = Math.max(1, Math.ceil(Math.sqrt(m.length)));
-      const r = Math.ceil(m.length / c);
-      return Math.max(c, r) * CELL;
-    }),
+    ...ids.map((did) => plotRadius(groups.get(did)!.length) * 2),
   ) : 0;
 
   ids.forEach((did, di) => {
     const members = groups.get(did)!;
-    const bcols = Math.max(1, Math.ceil(Math.sqrt(members.length)));
-    const brows = Math.ceil(members.length / bcols);
-    const plotW = bcols * CELL, plotD = brows * CELL;
+    const pR = plotRadius(members.length);
     // district plot center on a grid of districts
     const dcol = di % dcols, drow = Math.floor(di / dcols);
     const cx = (dcol - (dcols - 1) / 2) * (maxPlot + DISTRICT_GAP);
     const cz = (drow - (Math.ceil(ids.length / dcols) - 1) / 2) * (maxPlot + DISTRICT_GAP);
 
+    const memberIds = members.map((n) => n.id);
+    const positions = scatterBuildings(memberIds, cx, cz, pR);
     members.forEach((n, bi) => {
-      const bc = bi % bcols, br = Math.floor(bi / bcols);
-      // Grid cell center (same as before)
-      const cellCx = cx + (bc - (bcols - 1) / 2) * CELL;
-      const cellCz = cz + (br - (brows - 1) / 2) * CELL;
-      // Deterministic per-building jitter within the cell
-      // Jitter range: ±(JITTER * CELL) — guaranteed to stay within the cell
-      const jx = (hashStr(n.id) * 2 - 1) * JITTER * CELL;
-      const jz = (hashStr2(n.id) * 2 - 1) * JITTER * CELL;
-      buildings.set(n.id, { x: cellCx + jx, z: cellCz + jz });
+      buildings.set(n.id, positions[bi]);
     });
 
     // Use the backend-provided district name, category, and color (no recomputation)
@@ -95,7 +143,7 @@ export function layoutCity(graph: CityGraph): CityLayout {
     const name = backendDistrict?.name ?? prettyName(did);
     districts.push({
       id: did, name, category: cat, color,
-      cx, cz, radius: Math.max(plotW, plotD) / 2 + 1,
+      cx, cz, radius: pR + 1,
     });
   });
   return { buildings, districts };

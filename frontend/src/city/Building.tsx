@@ -1,7 +1,9 @@
 import { useMemo, useEffect } from "react";
 import { Text, Billboard } from "@react-three/drei";
+import * as THREE from "three";
 import type { CityNode } from "../types/cityGraph";
 import { useCity } from "../store/useCity";
+import type { ColorMode } from "../store/useCity";
 import { getWindowTexture } from "./windowTexture";
 
 const CATEGORY_COLOR: Record<string, string> = {
@@ -11,14 +13,50 @@ const CATEGORY_COLOR: Record<string, string> = {
 
 const FOOTPRINT = 0.8;
 
+// Pre-allocated color objects for lerp — avoids per-frame allocations
+const _colA = new THREE.Color();
+const _colB = new THREE.Color();
+const _colC = new THREE.Color();
+
+function techdebtColor(health: number): string {
+  if (health >= 75) return "#3FD08A";
+  if (health >= 45) return "#F2C94C";
+  return "#F25C5C";
+}
+
+function churnColor(churn: number): string {
+  // 0=green, 0.5=yellow, 1=red — two-segment lerp
+  _colA.set("#3FD08A");
+  _colB.set("#F2C94C");
+  _colC.set("#F25C5C");
+  if (churn <= 0.5) {
+    return "#" + _colA.lerp(_colB, churn * 2).getHexString();
+  }
+  // reset A for second segment
+  _colA.set("#F2C94C");
+  return "#" + _colA.lerp(_colC, (churn - 0.5) * 2).getHexString();
+}
+
+function resolveColor(node: CityNode, districtColor: string | undefined, mode: ColorMode): string {
+  switch (mode) {
+    case "techdebt": return techdebtColor(node.health);
+    case "churn":    return churnColor(Math.max(0, Math.min(1, node.churn)));
+    case "deadcode": return node.dead ? "#F25C5C" : "#444a5e";
+    default:         return districtColor ?? CATEGORY_COLOR[node.category] ?? "#8B93AD";
+  }
+}
+
 export function Building({ node, x, z = 0, districtColor, dimmed = false }: { node: CityNode; x: number; z?: number; districtColor?: string; dimmed?: boolean }) {
   const select = useCity((s) => s.select);
   const hover = useCity((s) => s.hover);
   const selected = useCity((s) => s.selectedId === node.id);
   const hovered = useCity((s) => s.hoveredId === node.id);
+  const colorMode = useCity((s) => s.colorMode);
   const height = Math.max(0.4, node.loc * 0.02);
 
-  const bodyColor = districtColor ?? CATEGORY_COLOR[node.category] ?? "#8B93AD";
+  const bodyColor = resolveColor(node, districtColor, colorMode);
+  // For deadcode mode non-dead buildings: reduce opacity slightly so dead ones pop
+  const deadcodeNonDead = colorMode === "deadcode" && !node.dead;
 
   const winTex = useMemo(() => {
     // Clone the shared base texture so each building owns its own `repeat`
@@ -51,12 +89,12 @@ export function Building({ node, x, z = 0, districtColor, dimmed = false }: { no
         <meshStandardMaterial
           color={bodyColor}
           emissive={selected ? "#9DB2FF" : "#FFE6AE"}
-          emissiveIntensity={selected ? 1.2 : dimmed ? 0.0 : 0.4}
-          emissiveMap={selected || dimmed ? undefined : winTex}
-          roughness={dimmed ? 1.0 : 0.7}
+          emissiveIntensity={selected ? 1.2 : dimmed ? 0.0 : deadcodeNonDead ? 0.0 : 0.4}
+          emissiveMap={selected || dimmed || deadcodeNonDead ? undefined : winTex}
+          roughness={dimmed || deadcodeNonDead ? 1.0 : 0.7}
           metalness={0.05}
-          transparent={dimmed}
-          opacity={dimmed ? 0.25 : 1.0}
+          transparent={dimmed || deadcodeNonDead}
+          opacity={dimmed ? 0.25 : deadcodeNonDead ? 0.45 : 1.0}
         />
       </mesh>
 

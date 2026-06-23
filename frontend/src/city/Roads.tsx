@@ -10,6 +10,8 @@ type Pos = { x: number; z: number };
 interface RoadsProps {
   graph: CityGraph;
   positions: Map<string, Pos>;
+  showRoads?: boolean;
+  showTraffic?: boolean;
 }
 
 const _scratch = new THREE.Vector3(); // reusable scratch — avoids per-frame allocation
@@ -42,7 +44,7 @@ function makeSegment(from: string, to: string, score: number, a: Pos, b: Pos) {
   return { from, to, score, curve, points: curve.getPoints(12) };
 }
 
-export function Roads({ graph, positions }: RoadsProps) {
+export function Roads({ graph, positions, showRoads = true, showTraffic = true }: RoadsProps) {
   const selectedId = useCity((s) => s.selectedId);
 
   // All valid import edges ranked by endpoint importance (fanIn+fanOut of both endpoints).
@@ -142,12 +144,13 @@ export function Roads({ graph, positions }: RoadsProps) {
     });
   });
 
+  if (!showRoads && !showTraffic) return null;
   if (segments.length === 0) return null;
 
   return (
     <group>
       {/* Road lines: ambient (faint hints) or focused (bright, only connected edges) */}
-      {segments.map((s, i) => (
+      {showRoads && segments.map((s, i) => (
         <Line
           key={i}
           points={s.points}
@@ -159,7 +162,7 @@ export function Roads({ graph, positions }: RoadsProps) {
       ))}
 
       {/* Traffic dots: only in focused mode along connected edges */}
-      {trafficEdges.map((edge, i) => {
+      {showTraffic && trafficEdges.map((edge, i) => {
         const staticPt = edge.curve.getPointAt(dotOffsets[i]);
         return (
           <mesh
