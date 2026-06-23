@@ -109,8 +109,8 @@ export function Roads({ graph, positions }: RoadsProps) {
           points={s.points}
           color="#9DB2FF"
           transparent
-          opacity={isFocused ? 0.8 : 0.18}
-          lineWidth={isFocused ? 1.5 : 0.8}
+          opacity={isFocused ? 0.9 : 0.3}
+          lineWidth={isFocused ? 1.5 : 1.0}
         />
       ))}
 

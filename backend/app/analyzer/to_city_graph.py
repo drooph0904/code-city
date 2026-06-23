@@ -4,6 +4,51 @@ from collections import defaultdict
 from app.schema import CityGraph
 from .classify import CATEGORY_COLOR, category, health_score, normalize
 
+# ---------------------------------------------------------------------------
+# Role-based district mapping (artifact spec)
+# ---------------------------------------------------------------------------
+_DISTRICT_RULES: list[tuple[str, str, str, str]] = [
+    # (district_id,  display_name,  theme_category, token_test)
+    # token_test is matched against `path + " " + pkg` (lowercased)
+    ("entrypoint",  "Entrypoint",   "frontend", ""),          # handled by is_entry_main flag
+    ("api",         "API Gateway",  "api",      ""),          # handled by cat=="api"
+    ("rag",         "RAG Pipeline", "ai",       ""),          # handled by cat=="ai"
+    ("ingestion",   "Ingestion",    "data",     ""),          # handled below
+    ("evaluation",  "Evaluation",   "core",     ""),          # handled below
+    ("datacore",    "Data & Core",  "infra",    ""),          # catch-all
+]
+
+_INGEST_TOKENS = ("ingest", "chunk", "pdf", "loader", "parse", "extract")
+_EVAL_TOKENS   = ("eval", "metric", "benchmark")
+
+
+def _role_district(path: str, pkg: str, cat: str, is_entry_main: bool) -> tuple[str, str, str]:
+    """Return (district_id, display_name, theme_category) for a file.
+
+    Precedence (first match wins):
+      1. Entrypoint  — is_entry_main is True
+      2. API Gateway — file category is "api"
+      3. RAG Pipeline — file category is "ai"
+      4. Ingestion   — path/pkg contains ingest/chunk/pdf/loader/parse/extract tokens
+      5. Evaluation  — path/pkg contains eval/metric/benchmark tokens
+      6. frontend cat → "Frontend" district (frontend category catch-all)
+      7. Data & Core — everything else
+    """
+    hay = f"{path} {pkg}".lower()
+    if is_entry_main:
+        return ("entrypoint", "Entrypoint", "frontend")
+    if cat == "api":
+        return ("api", "API Gateway", "api")
+    if cat == "ai":
+        return ("rag", "RAG Pipeline", "ai")
+    if any(t in hay for t in _INGEST_TOKENS):
+        return ("ingestion", "Ingestion", "data")
+    if any(t in hay for t in _EVAL_TOKENS):
+        return ("evaluation", "Evaluation", "core")
+    if cat == "frontend":
+        return ("frontend_zone", "Frontend", "frontend")
+    return ("datacore", "Data & Core", "infra")
+
 
 def _entry_kind(raw_kind: str):
     if raw_kind and "route" in raw_kind:
@@ -65,6 +110,14 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
     )
     max_churn = max([f.get("churn", 0) for f in files], default=0)
 
+    # Collect entry_node_ids to determine is_entry_main per file
+    main_entry_files: set[str] = set()
+    for nid in entry_node_ids:
+        f_id = nid.split("::", 1)[0]
+        n = raw_by_id.get(nid, {})
+        if _entry_kind(n.get("entry_kind", "")) == "main":
+            main_entry_files.add(f_id)
+
     nodes = []
     for f in files:
         fid = f["id"]
@@ -73,10 +126,11 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
         fin, fout = fan_in[fid], fan_out[fid]
         basename = path.rsplit("/", 1)[-1]
         dead = fin == 0 and fid not in entry_files and basename not in ("__init__.py", "__main__.py")
-        funcs = nodes_by_file.get(path, [])
+        is_entry_main = fid in main_entry_files or basename == "main.py"
+        district_id, _district_name, _theme_cat = _role_district(path, pkg, cat, is_entry_main)
         nodes.append({
             "id": fid, "kind": "file", "name": f["name"], "file": path, "package": pkg,
-            "district": pkg,
+            "district": district_id,
             "loc": f.get("loc", 0), "complexity": f.get("complexity", 0),
             "fanIn": fin, "fanOut": fout,
             "exports": len(f.get("functions", [])) + len(f.get("classes", [])),
@@ -89,17 +143,24 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
             "depth": "deep",
         })
 
-    # districts: one per package; category = most common among its files
-    pkg_files = defaultdict(list)
+    # districts: role-based (artifact spec) — fixed themed color per district_id
+    district_info: dict[str, tuple[str, str]] = {}  # id -> (name, theme_category)
+    district_members: dict[str, list[str]] = defaultdict(list)
     for n in nodes:
-        pkg_files[n["package"]].append(n)
+        did = n["district"]
+        # Recompute the district name/category from the function (guaranteed consistent)
+        path, pkg = n["file"], n["package"]
+        cat = n["category"]
+        is_entry_main = did == "entrypoint"
+        _, dname, dcat = _role_district(path, pkg, cat, is_entry_main)
+        district_info[did] = (dname, dcat)
+        district_members[did].append(n["id"])
     districts = []
-    for pkg, members in sorted(pkg_files.items()):
-        cats = [m["category"] for m in members]
-        dom = max(set(cats), key=cats.count)
+    for did in sorted(district_members.keys()):
+        dname, dcat = district_info[did]
         districts.append({
-            "id": pkg, "name": pkg, "category": dom,
-            "members": [m["id"] for m in members], "color": CATEGORY_COLOR[dom],
+            "id": did, "name": dname, "category": dcat,
+            "members": district_members[did], "color": CATEGORY_COLOR[dcat],
         })
 
     graph = {

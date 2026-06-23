@@ -63,9 +63,16 @@ def test_to_city_graph_validates_and_maps():
     by_id = {n["id"]: n for n in g["nodes"]}
     db = next(n for n in files if n["file"] == "db.py")
     assert db["fanIn"] >= 1
-    # districts: one per package, each with a category color
+    # districts: role-based (artifact spec); each has a non-empty name and themed #color
     assert g["districts"]
     assert all(d["color"].startswith("#") for d in g["districts"])
+    assert all(d["name"] for d in g["districts"])
+    # referential integrity: every node.district points to a valid district id
+    district_ids = {d["id"] for d in g["districts"]}
+    assert all(n["district"] in district_ids for n in g["nodes"])
+    # main.py must map to "Entrypoint" district
+    main_node = next((n for n in g["nodes"] if n["file"] == "main.py"), None)
+    assert main_node is not None and main_node["district"] == "entrypoint"
     # main() entry point mapped onto its file
     assert any(ep["kind"] in ("main", "route", "command") for ep in g["entryPoints"])
     assert g["stats"]["files"] == len(files)

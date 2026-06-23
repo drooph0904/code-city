@@ -88,11 +88,13 @@ export function layoutCity(graph: CityGraph): CityLayout {
       buildings.set(n.id, { x: cellCx + jx, z: cellCz + jz });
     });
 
-    const counts: Record<string, number> = {};
-    members.forEach((m) => { counts[m.category] = (counts[m.category] || 0) + 1; });
-    const cat = Object.keys(counts).reduce((a, b) => (counts[b] > counts[a] ? b : a)) as typeof members[0]["category"];
+    // Use the backend-provided district name, category, and color (no recomputation)
+    const backendDistrict = graph.districts?.find((d) => d.id === did);
+    const cat = (backendDistrict?.category ?? "core") as typeof members[0]["category"];
+    const color = backendDistrict?.color ?? CATEGORY_COLOR[cat] ?? "#8B93AD";
+    const name = backendDistrict?.name ?? prettyName(did);
     districts.push({
-      id: did, name: prettyName(did), category: cat, color: CATEGORY_COLOR[cat] ?? "#8B93AD",
+      id: did, name, category: cat, color,
       cx, cz, radius: Math.max(plotW, plotD) / 2 + 1,
     });
   });
