@@ -16,6 +16,7 @@ beforeEach(() =>
     layers: { districts: true, routes: true, roads: true, traffic: true },
     colorMode: "district",
     missionFlowId: null,
+    missionStep: 0,
   }),
 );
 
@@ -72,10 +73,18 @@ describe("useCity", () => {
     expect(useCity.getState().missionFlowId).toBeNull();
   });
 
-  it("setMissionFlow() sets and clears missionFlowId", () => {
+  it("setMissionFlow() sets and clears missionFlowId, resets missionStep", () => {
+    useCity.getState().setMissionStep(3);
     useCity.getState().setMissionFlow("flow-abc");
     expect(useCity.getState().missionFlowId).toBe("flow-abc");
+    expect(useCity.getState().missionStep).toBe(0);
     useCity.getState().setMissionFlow(null);
     expect(useCity.getState().missionFlowId).toBeNull();
+  });
+
+  it("setMissionStep() updates the active step index", () => {
+    expect(useCity.getState().missionStep).toBe(0);
+    useCity.getState().setMissionStep(2);
+    expect(useCity.getState().missionStep).toBe(2);
   });
 });

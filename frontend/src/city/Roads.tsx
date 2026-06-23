@@ -5,6 +5,9 @@ import * as THREE from "three";
 import type { CityGraph } from "../types/cityGraph";
 import { useCity } from "../store/useCity";
 
+/** Seconds each step is "active" before advancing to the next. Must match caption/step-list pacing. */
+export const SECONDS_PER_STEP = 1.1;
+
 type Pos = { x: number; z: number };
 
 interface RoadsProps {
@@ -152,13 +155,29 @@ export function Roads({ graph, positions, showRoads = true, showTraffic = true, 
 
   // Refs for dot meshes
   const dotRefs = useRef<(THREE.Mesh | null)[]>([]);
+  // Throttle step-index updates to ~5/sec (every 0.2s) to avoid per-frame React re-renders.
+  const lastStepUpdateRef = useRef<number>(-1);
 
   const reducedMotion = useMemo(() => prefersReducedMotion(), []);
+
+  const setMissionStep = useCity((s) => s.setMissionStep);
+  const missionPathLen = missionPath?.length ?? 0;
 
   useFrame(({ clock }) => {
     if (reducedMotion) return;
     const elapsed = clock.getElapsedTime();
     const n = trafficEdges.length;
+
+    // Throttled step ticker: update store ~5/sec (0.2s intervals) in mission mode
+    if (isMission && missionPathLen > 0) {
+      const newStep = Math.floor(elapsed / SECONDS_PER_STEP) % missionPathLen;
+      const tick = Math.floor(elapsed / 0.2);
+      if (tick !== lastStepUpdateRef.current) {
+        lastStepUpdateRef.current = tick;
+        setMissionStep(newStep);
+      }
+    }
+
     dotRefs.current.forEach((mesh, i) => {
       if (!mesh) return;
       const edge = trafficEdges[i];

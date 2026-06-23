@@ -11,6 +11,57 @@ import { EntryPointLabels } from "./EntryPointLabels";
 import { MissionStepList } from "./MissionStepList";
 import { layoutCity } from "./layout";
 
+/**
+ * Centered bottom caption showing the active step description.
+ * Positioned above the RouteDock (bottom: ~90px). Only renders in Mission Mode.
+ */
+function MissionCaption() {
+  const missionFlowId = useCity((s) => s.missionFlowId);
+  const missionStep = useCity((s) => s.missionStep);
+  const graph = useCity((s) => s.graph);
+
+  const desc = useMemo(() => {
+    if (!missionFlowId || !graph) return null;
+    const flow = graph.flows.find((f) => f.id === missionFlowId);
+    if (!flow?.steps?.length) return null;
+    const step = flow.steps[missionStep % flow.steps.length];
+    return step?.desc ?? null;
+  }, [missionFlowId, missionStep, graph]);
+
+  if (!desc) return null;
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        bottom: 90,
+        left: "50%",
+        transform: "translateX(-50%)",
+        zIndex: 45,
+        maxWidth: 480,
+        padding: "6px 16px",
+        borderRadius: 8,
+        background: "rgba(14, 18, 40, 0.80)",
+        backdropFilter: "blur(10px)",
+        WebkitBackdropFilter: "blur(10px)",
+        border: "1px solid rgba(123, 140, 222, 0.3)",
+        boxShadow: "0 2px 16px rgba(0,0,0,0.4)",
+        fontFamily: "sans-serif",
+        fontSize: 12,
+        color: "#C7D2FF",
+        textAlign: "center",
+        lineHeight: 1.45,
+        pointerEvents: "none",
+        whiteSpace: "nowrap",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+      }}
+    >
+      {desc}
+    </div>
+  );
+}
+
 export default function Scene() {
   const graph = useCity((s) => s.graph);
   const selectedId = useCity((s) => s.selectedId);
@@ -146,6 +197,9 @@ export default function Scene() {
       {missionPath && graph && (
         <MissionStepList graph={graph} path={missionPath} />
       )}
+
+      {/* Moving caption: active step desc, bottom-center, above RouteDock */}
+      <MissionCaption />
     </>
   );
 }

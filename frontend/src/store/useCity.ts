@@ -20,12 +20,15 @@ interface CityState {
   layers: LayersState;
   colorMode: ColorMode;
   missionFlowId: string | null;
+  /** Active step index within the current mission flow path (updated ~5/sec by Roads.tsx). */
+  missionStep: number;
   load: (repo: string) => Promise<void>;
   select: (id: string | null) => void;
   hover: (id: string | null) => void;
   toggleLayer: (key: keyof LayersState) => void;
   setColorMode: (mode: ColorMode) => void;
   setMissionFlow: (id: string | null) => void;
+  setMissionStep: (step: number) => void;
 }
 
 export const useCity = create<CityState>((set) => ({
@@ -37,6 +40,7 @@ export const useCity = create<CityState>((set) => ({
   layers: { districts: true, routes: true, roads: true, traffic: true },
   colorMode: "district",
   missionFlowId: null,
+  missionStep: 0,
   load: async (repo) => {
     set({ loading: true, error: null });
     try {
@@ -52,5 +56,6 @@ export const useCity = create<CityState>((set) => ({
     set((s) => ({ layers: { ...s.layers, [key]: !s.layers[key] } })),
   setColorMode: (mode) =>
     set((s) => ({ colorMode: s.colorMode === mode ? "district" : mode })),
-  setMissionFlow: (id) => set({ missionFlowId: id }),
+  setMissionFlow: (id) => set({ missionFlowId: id, missionStep: 0 }),
+  setMissionStep: (step) => set({ missionStep: step }),
 }));
