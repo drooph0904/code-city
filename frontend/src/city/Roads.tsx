@@ -207,17 +207,36 @@ export function Roads({ graph, positions, showRoads = true, showTraffic = true, 
 
   return (
     <group>
-      {/* Road lines: ambient (faint hints), focused (bright, connected edges), or mission (bright periwinkle path) */}
-      {showRoads && segments.map((s, i) => (
-        <Line
-          key={i}
-          points={s.points}
-          color={isMission ? "#7B8CDE" : "#9DB2FF"}
-          transparent
-          opacity={isMission ? 0.9 : isFocused ? 0.9 : 0.28}
-          lineWidth={isMission ? 2.0 : isFocused ? 1.5 : 1.0}
-        />
-      ))}
+      {/* Road lines: ambient (faint hints), focused (bright directional), or mission (bright periwinkle path) */}
+      {showRoads && segments.map((s, i) => {
+        let color: string;
+        let opacity: number;
+        let lineWidth: number;
+        if (isMission) {
+          color = "#7B8CDE";
+          opacity = 0.9;
+          lineWidth = 2.0;
+        } else if (isFocused) {
+          // Directional: outgoing (this file imports) = amber, incoming (imported by) = cyan
+          color = s.from === selectedId ? "#F2A93B" : "#35D0E8";
+          opacity = 0.85;
+          lineWidth = 1.5;
+        } else {
+          color = "#9DB2FF";
+          opacity = 0.28;
+          lineWidth = 1.0;
+        }
+        return (
+          <Line
+            key={i}
+            points={s.points}
+            color={color}
+            transparent
+            opacity={opacity}
+            lineWidth={lineWidth}
+          />
+        );
+      })}
 
       {/* Traffic dots: only in focused mode along connected edges */}
       {showTraffic && trafficEdges.map((edge, i) => {
