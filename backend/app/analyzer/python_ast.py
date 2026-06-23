@@ -290,25 +290,65 @@ def local_var_types(node, fromimp, class_methods):
     return lv
 
 
+_DEFERRED_ATTRS = {
+    "add_task", "submit", "create_task", "run_in_executor", "apply_async",
+    "delay", "add_job", "enqueue", "spawn", "ensure_future", "call_soon",
+    "add_done_callback",
+}
+
+_DEFERRED_KWARGS = {"target", "func"}
+
+
+def _resolve_func_ref(f, lv, class_methods, defs_index):
+    """Resolve an ast.Name or ast.Attribute function reference to an internal id."""
+    if isinstance(f, ast.Name):
+        return defs_index.get(f.id)
+    if isinstance(f, ast.Attribute):
+        bk = _base_key(f.value)
+        if bk and bk in lv:
+            tid = class_methods.get(lv[bk], {}).get(f.attr)
+            if tid is not None:
+                return tid
+        return defs_index.get(f.attr)
+    return None
+
+
 def ordered_resolved(node, lv, class_methods, defs_index, self_id):
     calls = []
     for n in ast.walk(node):
         if isinstance(n, ast.Call):
-            calls.append((getattr(n, "lineno", 0), getattr(n, "col_offset", 0), n.func))
+            calls.append((getattr(n, "lineno", 0), getattr(n, "col_offset", 0), n))
     calls.sort(key=lambda x: (x[0], x[1]))
     ids = []
-    for _, _, f in calls:
-        tid = None
-        if isinstance(f, ast.Name):
-            tid = defs_index.get(f.id)
-        elif isinstance(f, ast.Attribute):
-            bk = _base_key(f.value)
-            if bk and bk in lv:
-                tid = class_methods.get(lv[bk], {}).get(f.attr)
-            if tid is None:
-                tid = defs_index.get(f.attr)
+    for _, _, call in calls:
+        f = call.func
+        # --- existing direct-call resolution ---
+        tid = _resolve_func_ref(f, lv, class_methods, defs_index)
         if tid and tid != self_id and (not ids or ids[-1] != tid):
             ids.append(tid)
+
+        # --- deferred/scheduler call: inspect positional args for func references ---
+        is_deferred = False
+        if isinstance(f, ast.Attribute) and f.attr in _DEFERRED_ATTRS:
+            is_deferred = True
+        elif isinstance(f, ast.Name) and f.id in _DEFERRED_ATTRS:
+            is_deferred = True
+
+        if is_deferred:
+            for arg in call.args:
+                if isinstance(arg, (ast.Name, ast.Attribute)) and not isinstance(arg, ast.Call):
+                    atid = _resolve_func_ref(arg, lv, class_methods, defs_index)
+                    if atid and atid != self_id and (not ids or ids[-1] != atid):
+                        ids.append(atid)
+
+        # --- target=/func= kwargs for threading.Thread, Process, partial, etc. ---
+        for kw in call.keywords:
+            if kw.arg in _DEFERRED_KWARGS:
+                kv = kw.value
+                if isinstance(kv, (ast.Name, ast.Attribute)) and not isinstance(kv, ast.Call):
+                    ktid = _resolve_func_ref(kv, lv, class_methods, defs_index)
+                    if ktid and ktid != self_id and (not ids or ids[-1] != ktid):
+                        ids.append(ktid)
     return ids
 
 

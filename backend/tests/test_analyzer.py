@@ -299,3 +299,52 @@ def test_main_flow_steps_pipeline():
     assert labels[0] == main_flow["name"]
     # All steps have a label
     assert all(labels), f"Some steps have empty labels: {labels}"
+
+
+# ---------------------------------------------------------------------------
+# Part 4: Deferred call detection (M1a)
+# ---------------------------------------------------------------------------
+
+def test_deferred_call_captured_in_call_graph():
+    """bg.add_task(process, 5) in scheduler.py::handle must produce a call edge to worker.py::process."""
+    raw = analyze(FIXTURE)
+    by_id = {n["id"]: n for n in raw["nodes"]}
+
+    handle_node = by_id.get("scheduler.py::handle")
+    assert handle_node is not None, "scheduler.py::handle node not found"
+
+    process_id = "worker.py::process"
+    ordered = handle_node.get("ordered_call_ids", [])
+    assert process_id in ordered, (
+        f"Expected worker.py::process in ordered_call_ids of handle, got: {ordered}"
+    )
+
+    # Also verify via flow_edges
+    flow_edges = {(e["source"], e["target"]) for e in raw.get("flow_edges", [])}
+    assert ("scheduler.py::handle", process_id) in flow_edges, (
+        f"Expected flow_edge scheduler.py::handle -> {process_id}, "
+        f"got edges from handle: {[t for s, t in flow_edges if s == 'scheduler.py::handle']}"
+    )
+
+
+def test_deferred_target_kwarg_captured():
+    """threading.Thread(target=fn) pattern: target= kwarg must resolve to an internal function."""
+    import ast
+    from app.analyzer.python_ast import ordered_resolved, _base_key
+
+    src = """
+def worker():
+    pass
+
+def launch():
+    import threading
+    threading.Thread(target=worker)
+"""
+    tree = ast.parse(src)
+    # Build a minimal defs_index
+    defs_index = {"worker": "mymodule.py::worker", "launch": "mymodule.py::launch"}
+    launch_fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "launch")
+    ids = ordered_resolved(launch_fn, {}, {}, defs_index, "mymodule.py::launch")
+    assert "mymodule.py::worker" in ids, (
+        f"Expected worker resolved via target= kwarg, got: {ids}"
+    )
