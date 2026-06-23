@@ -12,7 +12,22 @@ import { layoutCity } from "./layout";
 
 export default function Scene() {
   const graph = useCity((s) => s.graph);
+  const selectedId = useCity((s) => s.selectedId);
   const layout = useMemo(() => (graph ? layoutCity(graph) : null), [graph]);
+
+  // Connected set: the selected building + all its direct import neighbors.
+  // When something is selected, every building NOT in this set is dimmed.
+  const connectedSet = useMemo<Set<string> | null>(() => {
+    if (!selectedId || !graph) return null;
+    const set = new Set<string>([selectedId]);
+    for (const e of graph.edges) {
+      if (e.kind === "import") {
+        if (e.from === selectedId) set.add(e.to);
+        else if (e.to === selectedId) set.add(e.from);
+      }
+    }
+    return set;
+  }, [selectedId, graph]);
 
   // Camera distance tightened so city fills frame with modest margin.
   const camDist = useMemo(() => {
@@ -80,7 +95,8 @@ export default function Scene() {
         const x = pos?.x ?? 0;
         const z = pos?.z ?? 0;
         const districtColor = layout?.districts.find((d) => d.id === n.district)?.color;
-        return <Building key={n.id} node={n} x={x} z={z} districtColor={districtColor} />;
+        const dimmed = connectedSet !== null && !connectedSet.has(n.id);
+        return <Building key={n.id} node={n} x={x} z={z} districtColor={districtColor} dimmed={dimmed} />;
       })}
 
       {/* Entry-point / route labels floating above their buildings */}

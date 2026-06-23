@@ -11,7 +11,7 @@ const CATEGORY_COLOR: Record<string, string> = {
 
 const FOOTPRINT = 0.8;
 
-export function Building({ node, x, z = 0, districtColor }: { node: CityNode; x: number; z?: number; districtColor?: string }) {
+export function Building({ node, x, z = 0, districtColor, dimmed = false }: { node: CityNode; x: number; z?: number; districtColor?: string; dimmed?: boolean }) {
   const select = useCity((s) => s.select);
   const hover = useCity((s) => s.hover);
   const selected = useCity((s) => s.selectedId === node.id);
@@ -51,10 +51,12 @@ export function Building({ node, x, z = 0, districtColor }: { node: CityNode; x:
         <meshStandardMaterial
           color={bodyColor}
           emissive={selected ? "#9DB2FF" : "#FFE6AE"}
-          emissiveIntensity={selected ? 1.2 : 0.4}
-          emissiveMap={selected ? undefined : winTex}
-          roughness={0.7}
+          emissiveIntensity={selected ? 1.2 : dimmed ? 0.0 : 0.4}
+          emissiveMap={selected || dimmed ? undefined : winTex}
+          roughness={dimmed ? 1.0 : 0.7}
           metalness={0.05}
+          transparent={dimmed}
+          opacity={dimmed ? 0.25 : 1.0}
         />
       </mesh>
 

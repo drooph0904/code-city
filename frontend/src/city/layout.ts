@@ -40,8 +40,9 @@ function hashStr2(s: string): number {
   return hashStr(s + "\x01");
 }
 
-// Max jitter per axis as a fraction of CELL — stays within cell
-const JITTER = 0.28;
+// Max jitter per axis as a fraction of CELL — stays within cell.
+// Reduced from 0.28 to 0.14 so clusters sit neater and tighter.
+const JITTER = 0.14;
 
 export function layoutCity(graph: CityGraph): CityLayout {
   const files = (graph.nodes ?? []).filter((n) => n.kind === "file");
