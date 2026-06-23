@@ -11,10 +11,11 @@ interface RoadsProps {
   positions: Map<string, Pos>;
 }
 
-// Cap for animated traffic dots
-const MAX_TRAFFIC_DOTS = 40;
-const DOT_SPEED = 0.18; // units-per-second along t∈[0,1]
-const Y_LIFT = 0.08; // slight lift off the field
+const MAX_ROADS = 40;        // cap visible road lines
+const MAX_TRAFFIC_DOTS = 22; // cap animated dots
+const DOT_SPEED = 0.18;      // units/sec along t∈[0,1]
+const Y_LIFT = 0.08;         // road arc start/end height
+const ARC_LIFT = 0.4;        // extra Y for curve midpoint control
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined") return false;
@@ -22,23 +23,34 @@ function prefersReducedMotion(): boolean {
 }
 
 export function Roads({ graph, positions }: RoadsProps) {
-  // Collect valid import edges (both endpoints known)
+  // Collect valid import edges (both endpoints known), sorted by weight desc, capped at MAX_ROADS
   const segments = useMemo(() => {
     return graph.edges
       .filter((e) => e.kind === "import")
       .map((e) => ({ from: e.from, to: e.to, weight: e.weight ?? 1 }))
       .filter((s) => positions.has(s.from) && positions.has(s.to))
-      .map((s) => ({
-        a: positions.get(s.from)!,
-        b: positions.get(s.to)!,
-        weight: s.weight,
-      }));
+      .map((s) => {
+        const a = positions.get(s.from)!;
+        const b = positions.get(s.to)!;
+        const midX = (a.x + b.x) / 2;
+        const midY = Y_LIFT + ARC_LIFT;
+        const midZ = (a.z + b.z) / 2;
+        const curve = new THREE.QuadraticBezierCurve3(
+          new THREE.Vector3(a.x, Y_LIFT, a.z),
+          new THREE.Vector3(midX, midY, midZ),
+          new THREE.Vector3(b.x, Y_LIFT, b.z)
+        );
+        // Pre-sample the arc once (memoized) so render doesn't re-allocate the points array.
+        return { weight: s.weight, curve, points: curve.getPoints(12) };
+      })
+      .sort((x, y) => y.weight - x.weight)
+      .slice(0, MAX_ROADS);
   }, [graph, positions]);
 
   // Pick busiest edges (by weight) for traffic dots, capped at MAX_TRAFFIC_DOTS
+  // (trafficEdges slices from already-capped road list)
   const trafficEdges = useMemo(() => {
-    const sorted = [...segments].sort((x, y) => y.weight - x.weight);
-    return sorted.slice(0, MAX_TRAFFIC_DOTS);
+    return segments.slice(0, MAX_TRAFFIC_DOTS);
   }, [segments]);
 
   // Each dot has its own t offset so they're staggered across edges
@@ -52,19 +64,16 @@ export function Roads({ graph, positions }: RoadsProps) {
 
   const reducedMotion = useMemo(() => prefersReducedMotion(), []);
 
-  useFrame(() => {
+  useFrame(({ clock }) => {
     if (reducedMotion) return;
     dotRefs.current.forEach((mesh, i) => {
       if (!mesh) return;
       const edge = trafficEdges[i];
       if (!edge) return;
       // Advance t, wrapping [0,1]
-      const t = ((dotOffsets[i] + (Date.now() / 1000) * DOT_SPEED) % 1 + 1) % 1;
-      mesh.position.set(
-        edge.a.x + (edge.b.x - edge.a.x) * t,
-        Y_LIFT + 0.06,
-        edge.a.z + (edge.b.z - edge.a.z) * t
-      );
+      const t = ((dotOffsets[i] + clock.getElapsedTime() * DOT_SPEED) % 1 + 1) % 1;
+      const pt = edge.curve.getPointAt(t);
+      mesh.position.set(pt.x, pt.y + 0.06, pt.z);
     });
   });
 
@@ -72,37 +81,32 @@ export function Roads({ graph, positions }: RoadsProps) {
 
   return (
     <group>
-      {/* Road lines: one per import edge */}
+      {/* Road lines: one per import edge (top MAX_ROADS by weight, curved arcs) */}
       {segments.map((s, i) => (
         <Line
           key={i}
-          points={[
-            [s.a.x, Y_LIFT, s.a.z],
-            [s.b.x, Y_LIFT, s.b.z],
-          ]}
+          points={s.points}
           color="#9DB2FF"
           transparent
-          opacity={0.22}
+          opacity={0.12}
           lineWidth={1}
         />
       ))}
 
       {/* Ambient traffic dots along busiest edges */}
       {trafficEdges.map((edge, i) => {
-        // Static position (midpoint) when reduced motion; animated via useFrame otherwise
-        const staticT = dotOffsets[i];
-        const staticX = edge.a.x + (edge.b.x - edge.a.x) * staticT;
-        const staticZ = edge.a.z + (edge.b.z - edge.a.z) * staticT;
+        // Static position on curve when reduced motion; animated via useFrame otherwise
+        const staticPt = edge.curve.getPointAt(dotOffsets[i]);
         return (
           <mesh
             key={`dot-${i}`}
             ref={(el) => {
               dotRefs.current[i] = el;
             }}
-            position={[staticX, Y_LIFT + 0.06, staticZ]}
+            position={[staticPt.x, staticPt.y + 0.06, staticPt.z]}
           >
-            <sphereGeometry args={[0.08, 6, 6]} />
-            <meshBasicMaterial color="#FFE6AE" transparent opacity={0.55} />
+            <sphereGeometry args={[0.07, 8, 8]} />
+            <meshBasicMaterial color="#FFE6AE" transparent opacity={0.7} />
           </mesh>
         );
       })}
