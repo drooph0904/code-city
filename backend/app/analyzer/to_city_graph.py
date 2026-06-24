@@ -359,8 +359,64 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
         district_info[did] = (dname, dcat)
         district_members[did].append(n["id"])
 
-    # Assign cycling palette colors to folder-fallback districts only.
-    # Sort the folder-district ids for determinism, then map index → color.
+    # ---------------------------------------------------------------------------
+    # POST-PROCESS: merge/fold folder-fallback districts only.
+    # Role districts are untouched throughout.
+    # ---------------------------------------------------------------------------
+
+    # Step 1: Merge folder districts that share the same display name.
+    # For each group of folder districts with the same display name, pick a
+    # canonical id (most files; tie → alphabetical) and re-home the others.
+    folder_ids = [did for did in district_members if did not in _ROLE_DISTRICT_IDS]
+    # Build display-name → list of folder district ids
+    name_to_folder_ids: dict[str, list[str]] = defaultdict(list)
+    for did in folder_ids:
+        dname, _ = district_info[did]
+        name_to_folder_ids[dname].append(did)
+
+    # Build redirect map: non-canonical id → canonical id
+    redirect: dict[str, str] = {}
+    for dname, dids in name_to_folder_ids.items():
+        if len(dids) <= 1:
+            continue
+        # Canonical = most members; tie-break alphabetically (smallest id)
+        canonical = sorted(dids, key=lambda d: (-len(district_members[d]), d))[0]
+        for did in dids:
+            if did != canonical:
+                redirect[did] = canonical
+                # Merge members into canonical
+                district_members[canonical].extend(district_members[did])
+                del district_members[did]
+                del district_info[did]
+
+    # Step 2: Fold folder districts with < 3 files into "core".
+    # Ensure a "core" district info exists (may not yet if the repo has no core/ folder).
+    CORE_ID = "core"
+    CORE_NAME = "Core"
+    for did in list(district_members.keys()):
+        if did in _ROLE_DISTRICT_IDS:
+            continue
+        if len(district_members[did]) < 3:
+            if did == CORE_ID:
+                continue  # already core — fine as-is (tiny core stays core)
+            redirect[did] = CORE_ID
+            if CORE_ID not in district_info:
+                # Use the category of the absorbed district as seed
+                district_info[CORE_ID] = (CORE_NAME, district_info[did][1])
+            # Use "core" category for Core district display name consistency
+            district_info[CORE_ID] = (CORE_NAME, district_info[CORE_ID][1])
+            district_members[CORE_ID].extend(district_members[did])
+            del district_members[did]
+            del district_info[did]
+
+    # Apply redirect to all node district fields
+    node_id_set = {n["id"] for n in nodes}
+    for n in nodes:
+        target = redirect.get(n["district"])
+        if target is not None:
+            n["district"] = target
+
+    # Step 3: Re-assign distinct palette colors to final folder-fallback districts.
     folder_district_ids = sorted(
         did for did in district_members if did not in _ROLE_DISTRICT_IDS
     )

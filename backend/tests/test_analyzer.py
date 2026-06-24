@@ -536,3 +536,109 @@ def test_to_city_graph_repositories_district():
     assert all(d["color"].startswith("#") for d in folder_districts), (
         "All folder-fallback districts must have a hex color"
     )
+
+
+# ---------------------------------------------------------------------------
+# Part 8: Folder-district post-process — merge, fold, role-exempt (M1c cleanup)
+# ---------------------------------------------------------------------------
+
+def test_no_duplicate_district_display_names():
+    """No two districts may share the same display name after post-processing.
+
+    The mini_repo has 'domain/' (Models) and 'model/' (Models) — they must
+    be merged into a single district.
+    """
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    CityGraph.model_validate(g)
+    names = [d["name"] for d in g["districts"]]
+    duplicates = [n for n in set(names) if names.count(n) > 1]
+    assert not duplicates, (
+        f"Duplicate district display names after post-processing: {duplicates}. "
+        f"Districts: {[(d['id'], d['name']) for d in g['districts']]}"
+    )
+
+
+def test_same_display_name_districts_merged():
+    """Folder districts 'domain' and 'model' both map to 'Models' and must be merged.
+
+    After merge, there should be exactly one district named 'Models', holding
+    files from both domain/ and model/ sub-folders.
+    """
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    CityGraph.model_validate(g)
+    models_districts = [d for d in g["districts"] if d["name"] == "Models"]
+    assert len(models_districts) == 1, (
+        f"Expected exactly 1 'Models' district after merge, got {len(models_districts)}: "
+        f"{models_districts}"
+    )
+    # The merged district must hold files from both original folders
+    merged = models_districts[0]
+    node_files = {n["file"] for n in g["nodes"] if n["district"] == merged["id"]}
+    has_domain = any("domain/" in f for f in node_files)
+    has_model = any("model/" in f for f in node_files)
+    assert has_domain and has_model, (
+        f"Merged 'Models' district must contain files from both domain/ and model/. "
+        f"Files: {sorted(node_files)}"
+    )
+
+
+def test_tiny_folder_district_folded_into_core():
+    """A folder-fallback district with < 3 files must be merged into 'core'.
+
+    mini_repo/tiny_util/ has exactly 1 file — it should NOT appear as its own
+    district; its node should land in the 'core' district.
+    """
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    CityGraph.model_validate(g)
+    district_ids = {d["id"] for d in g["districts"]}
+    assert "tiny_util" not in district_ids, (
+        "tiny_util has < 3 files and must be folded into core, but it appears as its own district"
+    )
+    assert "core" in district_ids, "core district must exist after folding tiny_util"
+    tiny_node = next(
+        (n for n in g["nodes"] if "tiny_util" in n["file"]),
+        None,
+    )
+    assert tiny_node is not None, "tiny_util/helper_extra.py node not found"
+    assert tiny_node["district"] == "core", (
+        f"tiny_util node must be in 'core' district after folding, got {tiny_node['district']!r}"
+    )
+
+
+def test_role_district_with_few_files_not_folded():
+    """A role district with < 3 files must NOT be folded into core.
+
+    mini_repo has exactly 1 Entrypoint file (main.py). It must remain its own
+    district — the fold rule applies only to folder-fallback districts.
+    """
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    CityGraph.model_validate(g)
+    ep_districts = [d for d in g["districts"] if d["id"] == "entrypoint"]
+    assert len(ep_districts) == 1, (
+        f"Entrypoint role district must survive even with < 3 files; "
+        f"districts: {[d['id'] for d in g['districts']]}"
+    )
+    assert ep_districts[0]["name"] == "Entrypoint"
+    # Entrypoint node must still reference the entrypoint district
+    ep_nodes = [n for n in g["nodes"] if n["district"] == "entrypoint"]
+    assert ep_nodes, "No nodes assigned to Entrypoint district"
+
+
+def test_referential_integrity_after_merge_fold():
+    """Every node.district must point to an existing district id after merge/fold."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    CityGraph.model_validate(g)
+    district_ids = {d["id"] for d in g["districts"]}
+    violations = [
+        (n["id"], n["district"])
+        for n in g["nodes"]
+        if n["district"] not in district_ids
+    ]
+    assert not violations, (
+        f"Nodes with invalid district references after merge/fold: {violations}"
+    )
