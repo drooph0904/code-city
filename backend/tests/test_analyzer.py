@@ -354,6 +354,81 @@ def launch():
 # Part 5: Jedi cross-file type-inferred call resolution (M1c)
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Part 6: Registry-pattern dispatch resolution (M1c registry)
+# ---------------------------------------------------------------------------
+
+def test_registry_dispatch_resolves_to_registered_targets():
+    """dispatch() in registry_demo.py calls _HANDLERS[kind]().
+    The analyzer must resolve this to worker.py::process via the registry."""
+    raw = analyze(FIXTURE)
+    by_id = {n["id"]: n for n in raw["nodes"]}
+
+    dispatch_node = by_id.get("registry_demo.py::dispatch")
+    assert dispatch_node is not None, "registry_demo.py::dispatch node not found"
+
+    process_id = "worker.py::process"
+    ordered = dispatch_node.get("ordered_call_ids", [])
+    assert process_id in ordered, (
+        f"Expected worker.py::process in ordered_call_ids of dispatch (registry resolution), "
+        f"got: {ordered}"
+    )
+
+    # Verify via flow_edges too
+    flow_edges = {(e["source"], e["target"]) for e in raw.get("flow_edges", [])}
+    assert ("registry_demo.py::dispatch", process_id) in flow_edges, (
+        f"Expected flow_edge registry_demo.py::dispatch -> {process_id}, "
+        f"edges from dispatch: {[t for s, t in flow_edges if s == 'registry_demo.py::dispatch']}"
+    )
+
+
+def test_registry_collect_unit():
+    """Unit test: _collect_module_registries detects dict literals with in-repo refs."""
+    import ast
+    from app.analyzer.python_ast import _collect_module_registries
+
+    src = """
+from worker import process
+_HANDLERS = {"a": process, "b": process}
+
+def dispatch(kind):
+    return _HANDLERS[kind]()
+"""
+    tree = ast.parse(src)
+    fromimp = {"process": "worker.process"}
+    defs_index = {"process": "worker.py::process"}
+    class_methods = {}
+    registries = _collect_module_registries(tree, fromimp, defs_index, class_methods)
+    assert "_HANDLERS" in registries, f"Registry not detected: {registries}"
+    assert "worker.py::process" in registries["_HANDLERS"], (
+        f"Expected worker.py::process in _HANDLERS registry, got: {registries['_HANDLERS']}"
+    )
+
+
+def test_registry_dispatch_unit_ordered_resolved():
+    """Unit test: ordered_resolved resolves REGISTRY[key]() to registered targets."""
+    import ast
+    from app.analyzer.python_ast import ordered_resolved
+
+    src = """
+_HANDLERS = {"a": process}
+
+def dispatch(kind):
+    return _HANDLERS[kind]()
+"""
+    tree = ast.parse(src)
+    dispatch_fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "dispatch")
+    defs_index = {"process": "mymod.py::process"}
+    module_registries = {"_HANDLERS": ["mymod.py::process"]}
+    ids = ordered_resolved(dispatch_fn, {}, {}, defs_index, "mymod.py::dispatch",
+                           module_registries=module_registries)
+    assert "mymod.py::process" in ids, (
+        f"Expected mymod.py::process resolved via registry dispatch, got: {ids}"
+    )
+
+
+
+
 def test_jedi_resolves_cross_file_typed_method_calls():
     """typed_service.py::build_widget calls w.build() / w.render() on a Widget instance.
 

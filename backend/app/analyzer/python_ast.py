@@ -215,6 +215,68 @@ def entry_kind(name, decos, in_main, has_route):
     return None
 
 
+def _collect_module_registries(tree, fromimp, defs_index, class_methods):
+    """Scan top-level Assign/AnnAssign nodes for dict/list/tuple/set literals
+    whose values are Name or Attribute references to in-repo defs.
+
+    Returns:
+        dict[str, list[str]]  — var_name -> [resolved_node_ids, ...]
+    """
+    registries = {}
+    for node in tree.body:
+        # Support both: _X = {...} and _X: SomeType = {...}
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = [node.target] if node.target else []
+            value = node.value
+        else:
+            continue
+
+        # Collect candidate elements from dict values, or list/tuple/set elements
+        elements = []
+        if isinstance(value, ast.Dict):
+            # Dict values can be class/function refs
+            elements = [v for v in value.values if v is not None]
+        elif isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            elements = list(value.elts)
+        else:
+            continue
+
+        # Resolve each element that is a Name or Attribute ref
+        resolved_ids = []
+        for elem in elements:
+            rid = None
+            if isinstance(elem, ast.Name):
+                # Direct name: check fromimp then defs_index
+                local_name = elem.id
+                if local_name in fromimp:
+                    # fromimp maps to "module.name" — try to resolve via defs_index by bare name
+                    full_ref = fromimp[local_name]
+                    bare = full_ref.split(".")[-1]
+                    rid = defs_index.get(local_name) or defs_index.get(bare)
+                else:
+                    rid = defs_index.get(local_name)
+            elif isinstance(elem, ast.Attribute):
+                rid = defs_index.get(elem.attr)
+            if rid is not None:
+                resolved_ids.append(rid)
+
+        if not resolved_ids:
+            continue
+
+        # Store by each target name
+        for t in targets:
+            if isinstance(t, ast.Name):
+                registries[t.id] = resolved_ids
+            elif isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name):
+                # e.g. self._HANDLERS = {...} at module level (unusual, but guard it)
+                registries[t.attr] = resolved_ids
+
+    return registries
+
+
 def _dotted_parts(func):
     parts, cur = [], func
     while isinstance(cur, ast.Attribute):
@@ -320,16 +382,96 @@ def _resolve_func_ref(f, lv, class_methods, defs_index):
     return None
 
 
-def ordered_resolved(node, lv, class_methods, defs_index, self_id):
+def _registry_call_targets(call, module_registries, class_methods, defs_index):
+    """If *call* is a registry-dispatch call (REGISTRY[key]() or REGISTRY[key].method()),
+    return all possible target node ids. Returns [] if not a registry-dispatch call.
+
+    Patterns handled:
+      REGISTRY[x]()             -> all registered class/func ids
+      REGISTRY[x].method()      -> for each registered class, resolve .method
+      REGISTRY[x].method(...)() -> same (chained)
+    """
+    f = call.func
+    # Pattern A: REGISTRY[x]()
+    if isinstance(f, ast.Subscript) and isinstance(f.value, ast.Name):
+        reg_name = f.value.id
+        if reg_name in module_registries:
+            targets = []
+            seen = set()
+            for rid in module_registries[reg_name]:
+                if rid not in seen:
+                    seen.add(rid)
+                    targets.append(rid)
+                # If this is a class id (bare class name in class_methods), also add
+                # its constructor and all methods so the class is reachable via flow.
+                class_part = rid.split("::")[-1]  # e.g. "PdfParser" or "process"
+                if "." not in class_part and class_part in class_methods:
+                    for method_id in class_methods[class_part].values():
+                        if method_id not in seen:
+                            seen.add(method_id)
+                            targets.append(method_id)
+            return targets
+
+    # Pattern B: REGISTRY[x].method()
+    if isinstance(f, ast.Attribute):
+        obj = f.value
+        method_name = f.attr
+        if isinstance(obj, ast.Subscript) and isinstance(obj.value, ast.Name):
+            reg_name = obj.value.id
+            if reg_name in module_registries:
+                targets = []
+                for rid in module_registries[reg_name]:
+                    # rid may be "file.py::ClassName" or "file.py::func"
+                    # Try to resolve .method on each registered class
+                    class_part = rid.split("::")[-1]  # e.g. "ClassName" or "ClassName.method"
+                    base_class = class_part.split(".")[0]
+                    method_id = class_methods.get(base_class, {}).get(method_name)
+                    if method_id:
+                        targets.append(method_id)
+                    else:
+                        # fall back to defs_index by method name
+                        mid = defs_index.get(method_name)
+                        if mid:
+                            targets.append(mid)
+                # De-dupe while preserving order
+                seen = set()
+                out = []
+                for t in targets:
+                    if t not in seen:
+                        seen.add(t)
+                        out.append(t)
+                return out
+
+    return []
+
+
+def ordered_resolved(node, lv, class_methods, defs_index, self_id, module_registries=None):
     """Naive AST-based call resolver. Used as per-call fallback when Jedi is unavailable or errors."""
+    if module_registries is None:
+        module_registries = {}
     calls = []
     for n in ast.walk(node):
         if isinstance(n, ast.Call):
             calls.append((getattr(n, "lineno", 0), getattr(n, "col_offset", 0), n))
     calls.sort(key=lambda x: (x[0], x[1]))
     ids = []
+
+    def _append(tid):
+        if tid and tid != self_id and (not ids or ids[-1] != tid):
+            ids.append(tid)
+
     for _, _, call in calls:
         f = call.func
+
+        # --- registry-dispatch resolution (subscript on known registry) ---
+        reg_targets = _registry_call_targets(call, module_registries, class_methods, defs_index)
+        for rt in reg_targets:
+            _append(rt)
+        if reg_targets:
+            # Skip further resolution for this call — it's a registry dispatch
+            # (still process deferred/kwarg patterns below though, they apply to different calls)
+            continue
+
         # --- existing direct-call resolution ---
         tid = _resolve_func_ref(f, lv, class_methods, defs_index)
         if tid and tid != self_id and (not ids or ids[-1] != tid):
@@ -392,7 +534,7 @@ def _is_in_repo(path_obj, repo_root):
 
 
 def jedi_resolved(file_abs, rel, func_ast_node, script, by_loc, repo_root,
-                  self_id, lv, class_methods, defs_index):
+                  self_id, lv, class_methods, defs_index, module_registries=None):
     """Resolve ordered call ids for *func_ast_node* using Jedi goto().
 
     For each ast.Call in the function body (in source order):
@@ -405,6 +547,8 @@ def jedi_resolved(file_abs, rel, func_ast_node, script, by_loc, repo_root,
     Deferred-call positional args and target=/func= kwargs are also resolved
     (by querying their positions via Jedi, with naive fallback).
     """
+    if module_registries is None:
+        module_registries = {}
     calls = []
     for n in ast.walk(func_ast_node):
         if isinstance(n, ast.Call):
@@ -444,6 +588,15 @@ def jedi_resolved(file_abs, rel, func_ast_node, script, by_loc, repo_root,
 
     for _, _, call in calls:
         f = call.func
+
+        # --- registry-dispatch resolution (subscript on known registry) ---
+        reg_targets = _registry_call_targets(call, module_registries, class_methods, defs_index)
+        if reg_targets:
+            for rt in reg_targets:
+                _append(rt)
+            # Skip Jedi/naive for this call — it's a registry dispatch (Jedi can't cross it anyway)
+            continue
+
         pos = _jedi_query_pos(f)
         if pos is not None:
             nid = _jedi_lookup(pos[0], pos[1])
@@ -609,6 +762,8 @@ def analyze(repo):
             if isinstance(node, ast.If) and is_main_guard(node.test):
                 in_main |= call_names(node)
         router_prefixes = _scan_router_prefixes(tree)
+        # Collect module-level registries (dict/list/set literals with in-repo refs)
+        _module_registries = _collect_module_registries(tree, fromimp, defs_index, class_methods)
         loc = len([l for l in src.splitlines() if l.strip()])
         funcs, classes, imports = [], [], set()
         _script = jedi_scripts.get(str(path))
@@ -639,9 +794,11 @@ def analyze(repo):
             if _script is not None:
                 call_ids = jedi_resolved(
                     str(path), rel, node, _script, by_loc, repo,
-                    fid, lv, class_methods, defs_index)
+                    fid, lv, class_methods, defs_index,
+                    module_registries=_module_registries)
             else:
-                call_ids = ordered_resolved(node, lv, class_methods, defs_index, fid)
+                call_ids = ordered_resolved(node, lv, class_methods, defs_index, fid,
+                                            module_registries=_module_registries)
             rec = {"id": fid, "name": qual, "file": rel, "package": pkg, "code": code,
                    "line": node.lineno, "is_test": is_test,
                    "loc": (node.end_lineno or node.lineno) - node.lineno + 1,
@@ -689,12 +846,31 @@ def analyze(repo):
                 import_edges.append({"source": f["id"], "target": stems[imp]})
 
     indeg = {n["id"]: 0 for n in nodes}
+    # Build a map from class-node-id (e.g. "rel.py::ClassName") to its method node ids,
+    # so that when a call targets a class (constructor call), we can redirect to its methods.
+    _class_node_to_methods = {}
+    for n in nodes:
+        # method ids look like "rel.py::ClassName.method_name"
+        if "::" in n["id"]:
+            qual = n["id"].split("::", 1)[1]  # e.g. "ClassName.method_name"
+            if "." in qual:
+                rel_part = n["id"].split("::")[0]
+                class_name = qual.split(".")[0]
+                class_node_id = f"{rel_part}::{class_name}"
+                _class_node_to_methods.setdefault(class_node_id, []).append(n["id"])
+
     flow_edges = []
     for n in nodes:
         for tgt in n["ordered_call_ids"]:
             if tgt in indeg:
                 flow_edges.append({"source": n["id"], "target": tgt})
                 indeg[tgt] += 1
+            elif tgt in _class_node_to_methods:
+                # tgt is a class id (constructor call) — add edges to all its methods
+                for method_id in _class_node_to_methods[tgt]:
+                    if method_id in indeg:
+                        flow_edges.append({"source": n["id"], "target": method_id})
+                        indeg[method_id] += 1
         n["out"] = sorted(set(n["ordered_call_ids"]))
 
     repo_mods = set(stems) | {p for f in file_records for p in Path(f["path"]).parts[:-1]}
