@@ -15,11 +15,90 @@ _DISTRICT_RULES: list[tuple[str, str, str, str]] = [
     ("rag",         "RAG Pipeline", "ai",       ""),          # handled by cat=="ai"
     ("ingestion",   "Ingestion",    "data",     ""),          # handled below
     ("evaluation",  "Evaluation",   "core",     ""),          # handled below
-    ("datacore",    "Data & Core",  "infra",    ""),          # catch-all
+    ("datacore",    "Data & Core",  "infra",    ""),          # catch-all (legacy; replaced by folder-fallback)
 ]
 
 _INGEST_TOKENS = ("ingest", "chunk", "pdf", "loader", "parse", "extract")
 _EVAL_TOKENS   = ("eval", "metric", "benchmark")
+
+# ---------------------------------------------------------------------------
+# Folder-fallback district helpers
+# ---------------------------------------------------------------------------
+# Path segments that are too generic to use as a district name.
+_SKIP_SEGMENTS = frozenset({
+    "app", "src", "backend", "lib", "frontend", "packages", "pkg",
+    "__init__", "__pycache__", ".",
+})
+
+# Known pretty-name overrides (folder segment → display name).
+# "domain" → "Models" aligns with DDD; "settings" → "Core"; others stay literal Title Case.
+_FOLDER_PRETTY: dict[str, str] = {
+    "db":           "DB",
+    "api":          "API",
+    "repositories": "Repositories",
+    "repository":   "Repository",
+    "schemas":      "Schemas",
+    "schema":       "Schemas",
+    "domain":       "Models",
+    "dependencies": "Dependencies",
+    "dependency":   "Dependencies",
+    "settings":     "Core",
+    "errors":       "Errors",
+    "error":        "Errors",
+    "queries":      "Queries",
+    "query":        "Queries",
+    "models":       "Models",
+    "model":        "Models",
+    "services":     "Services",
+    "service":      "Services",
+    "resources":    "Resources",
+    "resource":     "Resources",
+    "migrations":   "Migrations",
+    "migration":    "Migrations",
+    "utils":        "Utils",
+    "util":         "Utils",
+    "helpers":      "Helpers",
+    "helper":       "Helpers",
+    "core":         "Core",
+    "config":       "Config",
+    "tests":        "Tests",
+}
+
+# Palette for folder-fallback districts (cycled deterministically by sorted id).
+_FOLDER_PALETTE = [
+    "#B388FF",  # violet
+    "#F2A93B",  # amber
+    "#35D0E8",  # cyan
+    "#3FD08A",  # green
+    "#4D8DF0",  # blue
+    "#8B93AD",  # slate
+]
+
+# Role district ids — these keep their fixed semantic colors.
+_ROLE_DISTRICT_IDS = frozenset({"entrypoint", "api", "rag", "ingestion", "evaluation", "frontend_zone"})
+
+
+def _folder_district(path: str, cat: str) -> tuple[str, str, str]:
+    """Derive (district_id, display_name, theme_category) from the file's immediate
+    parent folder when no semantic role matched.
+
+    Walk the path segments from right to left, skipping non-meaningful ones, and
+    use the first meaningful segment as the district key.  Falls back to ("core",
+    "Core", cat) when every segment is non-meaningful (e.g. a root-level file).
+    """
+    # Split on both / and \\ for safety; drop the filename itself.
+    parts = path.replace("\\", "/").split("/")
+    # Remove the filename (last element).
+    parts = parts[:-1]
+    # Walk from right to left to find the nearest meaningful segment.
+    folder_id = "core"
+    for seg in reversed(parts):
+        seg_lower = seg.lower()
+        if seg_lower and seg_lower not in _SKIP_SEGMENTS:
+            folder_id = seg_lower
+            break
+    pretty = _FOLDER_PRETTY.get(folder_id, folder_id.replace("_", " ").title())
+    return (folder_id, pretty, cat)
 
 
 def _role_district(path: str, pkg: str, cat: str, is_entry_main: bool) -> tuple[str, str, str]:
@@ -32,7 +111,7 @@ def _role_district(path: str, pkg: str, cat: str, is_entry_main: bool) -> tuple[
       4. Ingestion   — path/pkg contains ingest/chunk/pdf/loader/parse/extract tokens
       5. Evaluation  — path/pkg contains eval/metric/benchmark tokens
       6. frontend cat → "Frontend" district (frontend category catch-all)
-      7. Data & Core — everything else
+      7. Folder-fallback — derive district from the file's immediate parent folder
     """
     hay = f"{path} {pkg}".lower()
     if is_entry_main:
@@ -47,7 +126,8 @@ def _role_district(path: str, pkg: str, cat: str, is_entry_main: bool) -> tuple[
         return ("evaluation", "Evaluation", "core")
     if cat == "frontend":
         return ("frontend_zone", "Frontend", "frontend")
-    return ("datacore", "Data & Core", "infra")
+    # Step 7: folder-fallback instead of a single "Data & Core" blob
+    return _folder_district(path, cat)
 
 
 def _entry_kind(raw_kind: str):
@@ -265,7 +345,8 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
             "depth": "deep",
         })
 
-    # districts: role-based (artifact spec) — fixed themed color per district_id
+    # districts: role-based (artifact spec) — fixed themed color per district_id;
+    # folder-fallback districts get a deterministic cycling palette color.
     district_info: dict[str, tuple[str, str]] = {}  # id -> (name, theme_category)
     district_members: dict[str, list[str]] = defaultdict(list)
     for n in nodes:
@@ -277,12 +358,27 @@ def to_city_graph(raw: dict, label: str, generated_at: str) -> dict:
         _, dname, dcat = _role_district(path, pkg, cat, is_entry_main)
         district_info[did] = (dname, dcat)
         district_members[did].append(n["id"])
+
+    # Assign cycling palette colors to folder-fallback districts only.
+    # Sort the folder-district ids for determinism, then map index → color.
+    folder_district_ids = sorted(
+        did for did in district_members if did not in _ROLE_DISTRICT_IDS
+    )
+    folder_color_map = {
+        did: _FOLDER_PALETTE[i % len(_FOLDER_PALETTE)]
+        for i, did in enumerate(folder_district_ids)
+    }
+
     districts = []
     for did in sorted(district_members.keys()):
         dname, dcat = district_info[did]
+        if did in _ROLE_DISTRICT_IDS:
+            color = CATEGORY_COLOR[dcat]
+        else:
+            color = folder_color_map[did]
         districts.append({
             "id": did, "name": dname, "category": dcat,
-            "members": district_members[did], "color": CATEGORY_COLOR[dcat],
+            "members": district_members[did], "color": color,
         })
 
     # ---------------------------------------------------------------------------

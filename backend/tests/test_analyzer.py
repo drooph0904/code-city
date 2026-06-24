@@ -474,3 +474,65 @@ def test_jedi_resolves_cross_file_typed_method_calls():
     assert ("typed_service.py::build_widget", "models.py::Widget.render") in flow_pairs, (
         f"flow_edge typed_service.py::build_widget -> models.py::Widget.render missing"
     )
+
+
+# ---------------------------------------------------------------------------
+# Part 7: Folder-fallback district (M1c folder-districts)
+# ---------------------------------------------------------------------------
+
+def test_folder_district_unit_repositories():
+    """_folder_district('repositories/user_repo.py', 'core') -> ('repositories', 'Repositories', 'core')."""
+    from app.analyzer.to_city_graph import _folder_district
+    did, dname, dcat = _folder_district("repositories/user_repo.py", "core")
+    assert did == "repositories", f"Expected 'repositories', got {did!r}"
+    assert dname == "Repositories", f"Expected 'Repositories', got {dname!r}"
+
+
+def test_folder_district_unit_root_fallback():
+    """A root-level file with no meaningful parent → ('core', 'Core', cat)."""
+    from app.analyzer.to_city_graph import _folder_district
+    did, dname, dcat = _folder_district("util.py", "infra")
+    assert did == "core", f"Expected 'core', got {did!r}"
+    assert dname == "Core", f"Expected 'Core', got {dname!r}"
+
+
+def test_folder_district_skips_app_segment():
+    """'app/repositories/user_repo.py' should resolve to 'repositories', not 'app'."""
+    from app.analyzer.to_city_graph import _folder_district
+    did, dname, _ = _folder_district("app/repositories/user_repo.py", "data")
+    assert did == "repositories", f"Expected 'repositories', got {did!r}"
+
+
+def test_role_district_returns_repositories_not_datacore():
+    """A file with no AI/API/ingest/eval keywords in repositories/ folder must NOT land in 'datacore'."""
+    from app.analyzer.to_city_graph import _role_district
+    did, dname, _ = _role_district("backend/app/db/repositories/articles.py", "db", "data", False)
+    assert did != "datacore", "Expected folder-fallback district, got 'datacore'"
+    assert did == "repositories", f"Expected 'repositories', got {did!r}"
+    assert dname == "Repositories", f"Expected 'Repositories', got {dname!r}"
+
+
+def test_to_city_graph_repositories_district():
+    """End-to-end: repositories/user_repo.py must appear in a 'repositories' district."""
+    raw = analyze(FIXTURE)
+    g = to_city_graph(raw, "demo/mini", "2026-06-22T00:00:00Z")
+    CityGraph.model_validate(g)
+    district_ids = {d["id"] for d in g["districts"]}
+    assert "repositories" in district_ids, (
+        f"Expected 'repositories' district in districts, got: {district_ids}"
+    )
+    # Referential integrity still holds
+    node_districts = {n["district"] for n in g["nodes"]}
+    assert node_districts <= district_ids, (
+        f"Nodes reference unknown districts: {node_districts - district_ids}"
+    )
+    # No 'datacore' district — folder-fallback replaced it
+    assert "datacore" not in district_ids, (
+        "Legacy 'datacore' district still present — folder-fallback didn't fire"
+    )
+    # Folder-fallback districts have non-empty colors starting with #
+    folder_districts = [d for d in g["districts"] if d["id"] not in
+                        {"entrypoint", "api", "rag", "ingestion", "evaluation", "frontend_zone"}]
+    assert all(d["color"].startswith("#") for d in folder_districts), (
+        "All folder-fallback districts must have a hex color"
+    )
