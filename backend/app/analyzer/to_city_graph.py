@@ -60,8 +60,8 @@ def _entry_kind(raw_kind: str):
     return None
 
 
-_FLOW_MAX_FILES = 8   # cap distinct-file path length after dedup
-_FLOW_MAX_NODES = 40  # BFS exploration budget (function-node visits)
+_FLOW_MAX_FILES = 12  # cap distinct-file path length after dedup
+_FLOW_MAX_NODES = 60  # BFS exploration budget (function-node visits)
 
 
 def _humanize(name: str) -> str:
@@ -137,8 +137,10 @@ def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
                     callee_node = raw_by_id.get(callee_id)
                     if callee_node is not None:
                         first_node_for_file[callee_file] = callee_node
-                # Always enqueue for deeper traversal (dedup on visit above)
-                queue.append(callee_id)
+                # Only traverse INTO non-test files — test doubles (resolved via
+                # Jedi) must not act as transit hops or consume the node budget.
+                if callee_file in file_ids:
+                    queue.append(callee_id)
 
         # Cap to _FLOW_MAX_FILES distinct files
         ordered_files = ordered_files[:_FLOW_MAX_FILES]
@@ -156,7 +158,7 @@ def _compute_flows(entry_points: list, raw_by_id: dict, file_ids: set) -> list:
                 if i == 0:
                     step_label = ep_label
                 else:
-                    step_label = node.get("name") or fid.split("::")[-1]
+                    step_label = node.get("name") or fid.rsplit("/", 1)[-1]
                 step_desc = _node_desc(node) if node else ""
                 steps.append({
                     "file": fid,
